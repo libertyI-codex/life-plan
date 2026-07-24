@@ -69,6 +69,7 @@ function getDefaultUiState() {
       events: false,
       finance: false,
       nisa: false,
+      mortgageSchedule: false,
       dollarInsurance: false,
       chart: false,
       table: false,
@@ -672,6 +673,7 @@ function getCollapsibleSectionConfigs() {
     { key: "events", sectionId: "event-section", headingId: "event-heading" },
     { key: "finance", sectionId: "finance-section", headingId: "finance-heading" },
     { key: "nisa", sectionId: "nisa-section", headingId: "nisa-heading" },
+    { key: "mortgageSchedule", sectionId: "mortgage-schedule-section", headingId: "mortgage-schedule-heading" },
     { key: "dollarInsurance", sectionId: "dollar-insurance-section", headingId: "dollar-insurance-heading" },
     { key: "chart", sectionId: "asset-chart-section", headingId: "asset-chart-heading" },
     { key: "table", sectionId: "life-plan-section", headingId: "life-plan-heading" },
@@ -1995,7 +1997,7 @@ function renderSummaryCard(containerId, title, items) {
   clearElement(container);
 
   const card = document.createElement("article");
-  card.className = "list-card";
+  card.className = "list-card summary-card";
   card.appendChild(createTextElement("h3", "list-title", title));
 
   items.forEach(function (item) {
@@ -2042,11 +2044,14 @@ function ensureCalculationSettingsSection() {
   formArea.id = "calculation-settings-form-area";
   section.appendChild(formArea);
 
+  const mortgageScheduleSection = getElement("mortgage-schedule-section");
   const familySection = getElement("family-section");
   const dashboardSection = getElement("dashboard-section");
   const main = document.querySelector ? document.querySelector("main") : document.body;
 
-  if (familySection && familySection.parentNode) {
+  if (mortgageScheduleSection && mortgageScheduleSection.parentNode) {
+    mortgageScheduleSection.parentNode.insertBefore(section, mortgageScheduleSection);
+  } else if (familySection && familySection.parentNode) {
     familySection.parentNode.insertBefore(section, familySection);
   } else if (dashboardSection && dashboardSection.parentNode) {
     dashboardSection.parentNode.insertBefore(section, dashboardSection.nextSibling);
@@ -2226,9 +2231,10 @@ function renderTableDisplaySettings() {
   const compactField = createCheckboxField("compact-life-plan-table", "コンパクト表示", isCompactLifePlanTable());
   const compactInput = compactField.querySelector ? compactField.querySelector("input") : null;
 
-  card.className = "list-card";
-  checkboxGrid.className = "checkbox-grid";
-  card.appendChild(createTextElement("h3", "list-title", "ライフプラン表の表示列設定"));
+  card.className = "table-settings-panel";
+  checkboxGrid.className = "checkbox-grid table-settings-grid";
+  compactField.classList.add("compact-table-toggle");
+  card.appendChild(createTextElement("h3", "list-title", "表示列・表示方法"));
 
   getTableColumnConfig().forEach(function (config) {
     const field = createCheckboxField(`table-column-${config.key}`, config.label, isTableColumnVisible(config.key));
@@ -2253,8 +2259,12 @@ function renderTableDisplaySettings() {
 
   card.appendChild(checkboxGrid);
   card.appendChild(compactField);
-  card.appendChild(createTextElement("p", "list-memo", "列表示設定とコンパクト表示はUI状態として保存します。家計データ本体には影響しません。"));
   settingsArea.appendChild(card);
+  settingsArea.appendChild(createTextElement(
+    "p",
+    "table-scroll-hint",
+    "スマホでは横スクロールできます。列表示設定で見たい項目だけ表示できます。"
+  ));
 }
 
 // 計算設定セクション全体を描画します。
@@ -2335,7 +2345,7 @@ function appendFinanceFormGroup(form, title, fields, note) {
   const group = document.createElement("div");
   const grid = document.createElement("div");
 
-  group.className = "list-card";
+  group.className = "list-card finance-settings-card";
   grid.className = "form-grid";
   group.appendChild(createTextElement("h3", "list-title", title));
 
@@ -2408,7 +2418,7 @@ function appendFinanceItemEditorSection(form, options) {
   const addButton = document.createElement("button");
   const totalText = document.createElement("p");
 
-  group.className = "list-card finance-item-editor";
+  group.className = "list-card finance-settings-card finance-item-editor";
   header.className = "finance-item-editor-header";
   list.id = options.listId;
   list.className = "finance-item-list";
@@ -3127,6 +3137,7 @@ function ensureNisaSection() {
 
   section = document.createElement("section");
   section.id = "nisa-section";
+  section.className = "priority-section priority-nisa";
   section.setAttribute("aria-labelledby", "nisa-heading");
 
   const heading = createTextElement("h2", "", "NISA枠管理");
@@ -3142,12 +3153,12 @@ function ensureNisaSection() {
   const financeSection = getElement("finance-section");
   const main = document.querySelector ? document.querySelector("main") : document.body;
 
-  if (dollarInsuranceSection && dollarInsuranceSection.parentNode) {
+  if (financeSection && financeSection.parentNode) {
+    financeSection.parentNode.insertBefore(section, financeSection.nextSibling);
+  } else if (dollarInsuranceSection && dollarInsuranceSection.parentNode) {
     dollarInsuranceSection.parentNode.insertBefore(section, dollarInsuranceSection);
   } else if (chartSection && chartSection.parentNode) {
     chartSection.parentNode.insertBefore(section, chartSection);
-  } else if (financeSection && financeSection.parentNode) {
-    financeSection.parentNode.insertBefore(section, financeSection.nextSibling);
   } else if (main) {
     main.appendChild(section);
   }
@@ -3215,13 +3226,10 @@ function renderNisaRulesNotice(container) {
   const notice = document.createElement("div");
   const list = document.createElement("ul");
   const notes = [
-    "2024年以降のNISAを対象とします。",
-    "年間投資枠は、つみたて120万円・成長240万円、合計360万円です。",
-    "生涯総枠は1,800万円、うち成長投資枠は1,200万円です。",
+    "2024年以降が対象です。年間枠はつみたて120万円・成長240万円、生涯枠は合計1,800万円（成長1,200万円）です。",
     "売却した取得簿価分は翌年以降に再利用できますが、売却した年の年間投資枠は戻りません。",
-    "売却簿価には売却代金ではなく、NISAで取得したときの金額を入力してください。",
-    "本機能は枠管理の参考値です。最終的には証券会社の表示を優先してください。",
-    "NISAの買付額や簿価残高は、二重計上防止のため総資産へ自動加算しません。"
+    "売却簿価は売却金額ではなく、NISAでの取得時金額です。",
+    "本機能は総資産に反映しない参考機能です。証券会社の表示を優先してください。"
   ];
 
   notice.className = "nisa-rules-note";
@@ -3417,7 +3425,7 @@ function renderNisaRecordForm(container, member) {
   form.appendChild(createTextElement(
     "p",
     "list-memo nisa-sold-note",
-    "売却金額ではなく、その商品をNISAで取得したときの金額を入力してください。"
+    "売却簿価は売却金額ではなく、NISAでの取得時金額です。"
   ));
 
   buttonRow.className = "button-row";
@@ -3682,6 +3690,91 @@ function renderNisaSection() {
     renderNisaRecords(card, member);
     contentArea.appendChild(card);
   });
+}
+
+// 既存の住宅ローン計算結果を、独立した推移ビューとして表示します。
+function renderMortgageScheduleSection() {
+  const container = getElement("mortgage-schedule-view");
+
+  if (!container) {
+    return;
+  }
+
+  clearElement(container);
+
+  if (!Array.isArray(lifePlanResults) || lifePlanResults.length === 0) {
+    container.appendChild(createTextElement("p", "list-meta", "表示できる住宅ローン計算結果がありません。"));
+    return;
+  }
+
+  const firstResult = lifePlanResults[0];
+  const finalResult = lifePlanResults[lifePlanResults.length - 1];
+  const payoffResult = lifePlanResults.find(function (result) {
+    return result.mortgageStartBalance > 0 && result.mortgageEndBalance <= 0;
+  });
+  const summary = document.createElement("div");
+  const summaryItems = [
+    { label: "表示開始年の残高", value: formatYen(firstResult.mortgageStartBalance) },
+    { label: "最終年の残高", value: formatYen(finalResult.mortgageEndBalance) },
+    {
+      label: "完済予定",
+      value: firstResult.mortgageStartBalance <= 0
+        ? "完済済み"
+        : payoffResult
+          ? `${payoffResult.year}年`
+          : "表示期間外"
+    }
+  ];
+
+  summary.className = "mortgage-summary-grid";
+  summaryItems.forEach(function (item) {
+    const summaryItem = document.createElement("div");
+    summaryItem.className = "mortgage-summary-item";
+    summaryItem.appendChild(createTextElement("span", "mortgage-summary-label", item.label));
+    summaryItem.appendChild(createTextElement("strong", "mortgage-summary-value", item.value));
+    summary.appendChild(summaryItem);
+  });
+  container.appendChild(summary);
+
+  const maximumBalance = Math.max.apply(
+    null,
+    lifePlanResults.map(function (result) {
+      return Math.max(result.mortgageStartBalance, result.mortgageEndBalance, 0);
+    }).concat([1])
+  );
+  const chartList = document.createElement("div");
+  chartList.className = "mortgage-chart-list";
+
+  lifePlanResults.forEach(function (result) {
+    const row = document.createElement("div");
+    const year = createTextElement("span", "mortgage-chart-year", `${result.year}年`);
+    const barWrap = document.createElement("div");
+    const bar = document.createElement("div");
+    const values = document.createElement("div");
+    const balance = createTextElement("strong", "mortgage-chart-balance", formatYen(result.mortgageEndBalance));
+    const interest = createTextElement("span", "mortgage-chart-interest", `年間利息 ${formatYen(result.mortgageAnnualInterest)}`);
+
+    row.className = "mortgage-chart-row";
+    barWrap.className = "mortgage-chart-bar-wrap";
+    bar.className = "mortgage-chart-bar";
+    bar.style.width = `${Math.max((result.mortgageEndBalance / maximumBalance) * 100, 0)}%`;
+    values.className = "mortgage-chart-values";
+
+    barWrap.appendChild(bar);
+    values.appendChild(balance);
+    values.appendChild(interest);
+    row.appendChild(year);
+    row.appendChild(barWrap);
+    row.appendChild(values);
+    chartList.appendChild(row);
+  });
+
+  container.appendChild(chartList);
+  container.appendChild(createTextElement(
+    "p",
+    "list-memo",
+    "残高は既存の金利・毎月返済額による概算結果です。"
+  ));
 }
 
 // ドル建終身保険セクションを画面に用意します。
@@ -4522,6 +4615,7 @@ function renderAll() {
   runRenderStep(renderFinanceSummaries, "資産・収入・支出サマリー");
   runRenderStep(renderFinanceForm, "資産・収入・支出編集フォーム");
   runRenderStep(renderNisaSection, "NISA枠管理");
+  runRenderStep(renderMortgageScheduleSection, "住宅ローン残高推移");
   runRenderStep(renderDollarInsuranceSection, "ドル建終身保険");
   runRenderStep(renderTableDisplaySettings, "ライフプラン表表示設定");
   runRenderStep(renderLifePlanTable, "ライフプラン表");
