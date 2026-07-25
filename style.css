@@ -519,7 +519,7 @@ td {
   font-weight: 700;
 }
 
-#finance-section-content {
+#finance-section-content:not([hidden]) {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
