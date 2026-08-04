@@ -2001,7 +2001,11 @@ function renderSummaryCard(containerId, title, items) {
   card.appendChild(createTextElement("h3", "list-title", title));
 
   items.forEach(function (item) {
-    card.appendChild(createTextElement("p", "list-meta", `${item.label}: ${item.value}`));
+    const row = document.createElement("p");
+    row.className = `list-meta summary-row${item.emphasis ? " summary-row-primary" : ""}`;
+    row.appendChild(createTextElement("span", "summary-row-label", item.label));
+    row.appendChild(createTextElement("strong", "summary-row-value", item.value));
+    card.appendChild(row);
   });
 
   container.appendChild(card);
@@ -2110,7 +2114,7 @@ function setNumberFieldLimits(field, min, max) {
 // 現在資産などの基準年に関する説明文を作ります。
 function getBaseYearDescription(settings) {
   const baseYear = toNumber(settings && settings.baseYear);
-  return `現在資産・収入・支出は ${baseYear}年時点の入力値として計算しています。2027年以降に使う場合は、計算開始年と現在資産の基準年をその年に変更し、その時点の資産・収入・支出に更新してください。`;
+  return `現在資産・収入・支出は ${baseYear}年時点の入力値です。年次更新時は、計算開始年・基準年と入力値を同じ時点に更新してください。`;
 }
 
 // 計算設定フォームを表示します。
@@ -2224,17 +2228,28 @@ function renderTableDisplaySettings() {
     return;
   }
 
+  const existingDisclosure = settingsArea.querySelector
+    ? settingsArea.querySelector(".table-settings-disclosure")
+    : null;
+  const existingOpenState = existingDisclosure ? existingDisclosure.open : null;
+
   clearElement(settingsArea);
 
+  const disclosure = document.createElement("details");
+  const disclosureSummary = document.createElement("summary");
   const card = document.createElement("article");
   const checkboxGrid = document.createElement("div");
   const compactField = createCheckboxField("compact-life-plan-table", "コンパクト表示", isCompactLifePlanTable());
   const compactInput = compactField.querySelector ? compactField.querySelector("input") : null;
 
+  disclosure.className = "table-settings-disclosure";
+  disclosure.open = existingOpenState === null
+    ? !(typeof window.matchMedia === "function" && window.matchMedia("(max-width: 700px)").matches)
+    : existingOpenState;
+  disclosureSummary.textContent = "表示列・表示方法";
   card.className = "table-settings-panel";
   checkboxGrid.className = "checkbox-grid table-settings-grid";
   compactField.classList.add("compact-table-toggle");
-  card.appendChild(createTextElement("h3", "list-title", "表示列・表示方法"));
 
   getTableColumnConfig().forEach(function (config) {
     const field = createCheckboxField(`table-column-${config.key}`, config.label, isTableColumnVisible(config.key));
@@ -2257,9 +2272,11 @@ function renderTableDisplaySettings() {
     });
   }
 
-  card.appendChild(checkboxGrid);
   card.appendChild(compactField);
-  settingsArea.appendChild(card);
+  card.appendChild(checkboxGrid);
+  disclosure.appendChild(disclosureSummary);
+  disclosure.appendChild(card);
+  settingsArea.appendChild(disclosure);
   settingsArea.appendChild(createTextElement(
     "p",
     "table-scroll-hint",
@@ -2286,32 +2303,27 @@ function renderFinanceSummaries() {
   const monthlyExpenseTotal = calculateMonthlyExpenseTotal(lifePlanData);
   const annualExpenseTotal = calculateAnnualExpenseItemTotal(lifePlanData);
 
-  renderSummaryCard("asset-summary", "現在資産", [
-    { label: "現金預金合計", value: formatYen(cashTotal) },
-    { label: "投資資産合計", value: formatYen(investmentTotal) },
-    { label: "保険解約返戻金", value: formatYen(assets.insurance) },
-    { label: "その他資産", value: formatYen(assets.otherAssets) },
-    { label: "負債", value: formatYen(assets.liabilities) },
-    { label: "現在総資産", value: formatYen(calculateTotalAssets(lifePlanData)) },
-    { label: "現在純資産", value: formatYen(calculateNetAssets(lifePlanData)) }
+  renderSummaryCard("asset-summary", "資産サマリー", [
+    { label: "総資産", value: formatYen(calculateTotalAssets(lifePlanData)), emphasis: true },
+    { label: "純資産", value: formatYen(calculateNetAssets(lifePlanData)), emphasis: true },
+    { label: "現金・投資", value: formatYen(cashTotal + investmentTotal) },
+    { label: "負債", value: formatYen(assets.liabilities) }
   ]);
 
-  renderSummaryCard("income-summary", "収入", [
-    { label: "手取り年収", value: formatYen(income.salary) },
-    { label: "賞与", value: formatYen(income.bonus) },
-    { label: "手当", value: formatYen(income.allowance) },
-    { label: "その他収入", value: formatYen(income.otherIncome) },
+  renderSummaryCard("income-summary", "年間収入", [
     {
-      label: "年間収入合計",
-      value: formatYen(calculateAnnualIncome(lifePlanData, lifePlanData.settings && lifePlanData.settings.startYear))
-    }
+      label: "合計",
+      value: formatYen(calculateAnnualIncome(lifePlanData, lifePlanData.settings && lifePlanData.settings.startYear)),
+      emphasis: true
+    },
+    { label: "手取り年収", value: formatYen(income.salary) },
+    { label: "賞与・手当等", value: formatYen(toNumber(income.bonus) + toNumber(income.allowance) + toNumber(income.otherIncome)) }
   ]);
 
-  renderSummaryCard("expense-summary", "支出", [
-    { label: "毎月支出合計", value: formatYen(monthlyExpenseTotal) },
-    { label: "毎月支出の年間換算", value: formatYen(monthlyExpenseTotal * 12) },
-    { label: "毎年支出合計", value: formatYen(annualExpenseTotal) },
-    { label: "通常年間支出", value: formatYen(calculateAnnualRegularExpenses(lifePlanData)) }
+  renderSummaryCard("expense-summary", "通常支出", [
+    { label: "年間合計", value: formatYen(calculateAnnualRegularExpenses(lifePlanData)), emphasis: true },
+    { label: "毎月合計", value: formatYen(monthlyExpenseTotal) },
+    { label: "毎年合計", value: formatYen(annualExpenseTotal) }
   ]);
 }
 
@@ -2373,6 +2385,7 @@ function createFinanceItemInput(type, className, value, label, step) {
   input.className = className;
   input.value = type === "number" ? toNumber(value) : value || "";
   input.setAttribute("aria-label", label);
+  input.placeholder = label;
 
   if (type === "number") {
     input.step = step || "1";
@@ -2380,6 +2393,18 @@ function createFinanceItemInput(type, className, value, label, step) {
   }
 
   return input;
+}
+
+// 内訳入力をスマホでも判別しやすいラベル付きフィールドにします。
+function createFinanceItemField(type, className, value, label, step) {
+  const field = document.createElement("label");
+  const labelElement = createTextElement("span", "finance-item-field-label", label);
+  const input = createFinanceItemInput(type, className, value, label, step);
+
+  field.className = `finance-item-field finance-item-field-${className.replace("finance-item-", "")}`;
+  field.appendChild(labelElement);
+  field.appendChild(input);
+  return field;
 }
 
 // 資産・支出の内訳編集行を追加します。
@@ -2390,9 +2415,9 @@ function appendFinanceItemEditorRow(list, item, prefix) {
 
   row.className = "finance-item-row";
   row.dataset.itemId = safeItem.id || createId(prefix);
-  row.appendChild(createFinanceItemInput("text", "finance-item-name", safeItem.name, "項目名"));
-  row.appendChild(createFinanceItemInput("number", "finance-item-amount", safeItem.amount, "金額"));
-  row.appendChild(createFinanceItemInput("text", "finance-item-memo", safeItem.memo, "メモ"));
+  row.appendChild(createFinanceItemField("text", "finance-item-name", safeItem.name, "項目名"));
+  row.appendChild(createFinanceItemField("number", "finance-item-amount", safeItem.amount, "金額（円）"));
+  row.appendChild(createFinanceItemField("text", "finance-item-memo", safeItem.memo, "メモ"));
 
   deleteButton.type = "button";
   deleteButton.className = "danger-button finance-item-delete-button";
@@ -2414,21 +2439,27 @@ function appendFinanceItemEditorRow(list, item, prefix) {
 function appendFinanceItemEditorSection(form, options) {
   const group = document.createElement("div");
   const header = document.createElement("div");
+  const headingArea = document.createElement("div");
   const list = document.createElement("div");
   const addButton = document.createElement("button");
   const totalText = document.createElement("p");
 
   group.className = "list-card finance-settings-card finance-item-editor";
   header.className = "finance-item-editor-header";
+  headingArea.className = "finance-item-editor-heading";
   list.id = options.listId;
   list.className = "finance-item-list";
   totalText.id = options.totalId;
   totalText.className = "list-meta finance-item-total";
 
-  header.appendChild(createTextElement("h3", "list-title", options.title));
+  headingArea.appendChild(createTextElement("h3", "list-title", options.title));
+  headingArea.appendChild(totalText);
+  header.appendChild(headingArea);
   addButton.type = "button";
   addButton.className = "secondary-button small-button";
-  addButton.textContent = options.addButtonText || "項目を追加";
+  addButton.textContent = "追加";
+  addButton.setAttribute("aria-label", options.addButtonText || "項目を追加");
+  addButton.title = options.addButtonText || "項目を追加";
   addButton.addEventListener("click", function () {
     appendFinanceItemEditorRow(list, createFinanceItem(createId(options.itemPrefix), "", 0, ""), options.itemPrefix);
     updateFinanceItemTotals();
@@ -2446,7 +2477,6 @@ function appendFinanceItemEditorSection(form, options) {
   });
 
   group.appendChild(list);
-  group.appendChild(totalText);
 
   if (options.annualizedId) {
     const annualizedText = document.createElement("p");
@@ -2989,8 +3019,7 @@ function renderFinanceForm() {
 
   form.id = "finance-form";
   form.addEventListener("submit", handleFinanceFormSubmit);
-  form.appendChild(createTextElement("h3", "list-title", "資産・収入・支出を編集"));
-  form.appendChild(createTextElement("p", "list-memo", getBaseYearDescription(lifePlanData.settings || {})));
+  form.appendChild(createTextElement("p", "list-memo finance-base-year-note", getBaseYearDescription(lifePlanData.settings || {})));
 
   appendFinanceItemEditorSection(form, {
     title: "現金預金",
@@ -2999,7 +3028,7 @@ function renderFinanceForm() {
     itemPrefix: "cash",
     addButtonText: "口座を追加",
     items: assets.cashAccounts,
-    note: "口座名・金額・メモを入力できます。現金預金合計を総資産計算に使います。"
+    note: "口座ごとの残高を入力します。合計を総資産に反映します。"
   });
 
   appendFinanceItemEditorSection(form, {
@@ -3009,7 +3038,7 @@ function renderFinanceForm() {
     itemPrefix: "investment",
     addButtonText: "投資項目を追加",
     items: assets.investmentItems,
-    note: "日本株式・米国株式・投資信託などの内訳を入力できます。投資資産合計を総資産計算に使います。"
+    note: "日本株式・米国株式・投資信託などを入力します。合計を総資産に反映します。"
   });
 
   appendFinanceFormGroup(form, "その他資産・負債", [
@@ -3033,7 +3062,7 @@ function renderFinanceForm() {
     itemPrefix: "monthly",
     addButtonText: "毎月支出を追加",
     items: expenses.monthlyItems,
-    note: "住宅ローン残高推移の毎月返済額とは別管理です。必要に応じて同じ金額にしてください。通常支出は毎月支出合計×12に毎年支出を加えて計算します。"
+    note: "通常支出＝月合計×12＋毎年支出。住宅ローン返済額は残高推移と別管理です。"
   });
 
   appendFinanceItemEditorSection(form, {
@@ -3043,7 +3072,7 @@ function renderFinanceForm() {
     itemPrefix: "annual",
     addButtonText: "毎年支出を追加",
     items: expenses.annualItems,
-    note: "固都税・自動車税など、年1回程度の支出を入力します。"
+    note: "固都税や自動車税など、年単位の支出を入力します。"
   });
 
   appendFinanceFormGroup(
@@ -3223,7 +3252,8 @@ function getNisaSummaryRow(member) {
 
 // NISA制度の固定値と注意点を表示します。
 function renderNisaRulesNotice(container) {
-  const notice = document.createElement("div");
+  const notice = document.createElement("details");
+  const summary = document.createElement("summary");
   const list = document.createElement("ul");
   const notes = [
     "2024年以降が対象です。年間枠はつみたて120万円・成長240万円、生涯枠は合計1,800万円（成長1,200万円）です。",
@@ -3232,7 +3262,10 @@ function renderNisaRulesNotice(container) {
     "本機能は総資産に反映しない参考機能です。証券会社の表示を優先してください。"
   ];
 
-  notice.className = "nisa-rules-note";
+  notice.className = "nisa-rules-note nisa-rules-disclosure";
+  notice.open = !(typeof window.matchMedia === "function" && window.matchMedia("(max-width: 700px)").matches);
+  summary.textContent = "制度と入力の注意";
+  notice.appendChild(summary);
   notes.forEach(function (note) {
     const item = document.createElement("li");
     item.textContent = note;
@@ -3243,14 +3276,18 @@ function renderNisaRulesNotice(container) {
 }
 
 // 人物別NISAサマリーの1項目を追加します。
-function appendNisaSummaryItem(container, label, value, groupClass) {
+function appendNisaSummaryItem(container, label, value, note, groupClass) {
   const item = document.createElement("div");
   const labelElement = createTextElement("span", "nisa-summary-label", label);
   const valueElement = createTextElement("strong", "nisa-summary-value", value);
+  const noteElement = note ? createTextElement("span", "nisa-summary-note", note) : null;
 
   item.className = `nisa-summary-item ${groupClass || ""}`.trim();
   item.appendChild(labelElement);
   item.appendChild(valueElement);
+  if (noteElement) {
+    item.appendChild(noteElement);
+  }
   container.appendChild(item);
 }
 
@@ -3268,7 +3305,7 @@ function renderNisaMemberSelector(container, member, memberIndex) {
   const row = document.createElement("div");
   const selectField = createSelectField(
     `nisa-target-${member.id}`,
-    `${memberIndex + 1}人目の対象者`,
+    "管理する家族",
     options,
     member.familyMemberId
   );
@@ -3277,7 +3314,9 @@ function renderNisaMemberSelector(container, member, memberIndex) {
   row.className = "nisa-member-selector";
   saveButton.type = "button";
   saveButton.className = "secondary-button small-button";
-  saveButton.textContent = "対象者を保存";
+  saveButton.textContent = "更新";
+  saveButton.setAttribute("aria-label", `NISA ${memberIndex + 1}人目の対象者を更新`);
+  saveButton.title = "対象者を更新";
   saveButton.addEventListener("click", function () {
     handleNisaMemberSelection(member.id);
   });
@@ -3335,20 +3374,34 @@ function renderNisaMemberSummary(container, member) {
   const summaryGrid = document.createElement("div");
   summaryGrid.className = "nisa-summary-grid";
 
-  appendNisaSummaryItem(summaryGrid, "対象者", getNisaMemberDisplayName(member), "nisa-summary-person");
-  appendNisaSummaryItem(summaryGrid, "当年つみたて投資額", formatYen(summaryRow.tsumitatePurchaseAmount), "nisa-summary-annual");
-  appendNisaSummaryItem(summaryGrid, "当年つみたて年間残り", formatYen(summaryRow.annualTsumitateRemaining), "nisa-summary-annual");
-  appendNisaSummaryItem(summaryGrid, "当年成長投資額", formatYen(summaryRow.growthPurchaseAmount), "nisa-summary-annual");
-  appendNisaSummaryItem(summaryGrid, "当年成長年間残り", formatYen(summaryRow.annualGrowthRemaining), "nisa-summary-annual");
-  appendNisaSummaryItem(summaryGrid, "当年買付合計", formatYen(summaryRow.purchaseTotal), "nisa-summary-annual");
-  appendNisaSummaryItem(summaryGrid, "当年年間残り合計", formatYen(summaryRow.annualTotalRemaining), "nisa-summary-annual");
-  appendNisaSummaryItem(summaryGrid, "年末つみたて簿価", formatYen(summaryRow.endTsumitateBookValue), "nisa-summary-book");
-  appendNisaSummaryItem(summaryGrid, "年末成長簿価", formatYen(summaryRow.endGrowthBookValue), "nisa-summary-book");
-  appendNisaSummaryItem(summaryGrid, "年末総簿価", formatYen(summaryRow.endTotalBookValue), "nisa-summary-book");
-  appendNisaSummaryItem(summaryGrid, "当年売却簿価合計", formatYen(summaryRow.soldBookValueTotal), "nisa-summary-restoration");
-  appendNisaSummaryItem(summaryGrid, "翌年復活予定額", formatYen(summaryRow.nextYearRestorationAmount), "nisa-summary-restoration");
-  appendNisaSummaryItem(summaryGrid, "翌年利用可能な生涯総枠", formatYen(summaryRow.nextYearLifetimeTotalRemaining), "nisa-summary-lifetime");
-  appendNisaSummaryItem(summaryGrid, "翌年利用可能な成長生涯枠", formatYen(summaryRow.nextYearLifetimeGrowthRemaining), "nisa-summary-lifetime");
+  appendNisaSummaryItem(
+    summaryGrid,
+    "当年の年間枠",
+    `買付 ${formatYen(summaryRow.purchaseTotal)} / 残り ${formatYen(summaryRow.annualTotalRemaining)}`,
+    `つみたて ${formatYen(summaryRow.tsumitatePurchaseAmount)}（残り ${formatYen(summaryRow.annualTsumitateRemaining)}）・成長 ${formatYen(summaryRow.growthPurchaseAmount)}（残り ${formatYen(summaryRow.annualGrowthRemaining)}）`,
+    "nisa-summary-annual"
+  );
+  appendNisaSummaryItem(
+    summaryGrid,
+    "年末の保有簿価",
+    formatYen(summaryRow.endTotalBookValue),
+    `つみたて ${formatYen(summaryRow.endTsumitateBookValue)}・成長 ${formatYen(summaryRow.endGrowthBookValue)}`,
+    "nisa-summary-book"
+  );
+  appendNisaSummaryItem(
+    summaryGrid,
+    "売却と翌年復活",
+    formatYen(summaryRow.nextYearRestorationAmount),
+    `当年売却簿価 ${formatYen(summaryRow.soldBookValueTotal)} / 翌年復活予定`,
+    "nisa-summary-restoration"
+  );
+  appendNisaSummaryItem(
+    summaryGrid,
+    "翌年利用できる生涯枠",
+    formatYen(summaryRow.nextYearLifetimeTotalRemaining),
+    `うち成長投資枠 ${formatYen(summaryRow.nextYearLifetimeGrowthRemaining)}`,
+    "nisa-summary-lifetime"
+  );
 
   summary.appendChild(summaryGrid);
   container.appendChild(summary);
@@ -3391,18 +3444,18 @@ function renderNisaRecordForm(container, member) {
   const buttonRow = document.createElement("div");
   const submitButton = document.createElement("button");
   const cancelButton = document.createElement("button");
+  const disclosure = document.createElement("details");
+  const disclosureSummary = document.createElement("summary");
   const fieldPrefix = `nisa-${member.id}`;
 
+  disclosure.className = "nisa-record-form-disclosure";
+  disclosure.open = Boolean(editingRecord);
+  disclosureSummary.textContent = editingRecord ? "年次記録を編集中" : "年次記録を追加";
   form.className = "nisa-record-form";
   form.dataset.memberId = member.id;
   form.addEventListener("submit", function (event) {
     handleNisaRecordSubmit(event, member.id);
   });
-  form.appendChild(createTextElement(
-    "h4",
-    "list-title",
-    editingRecord ? "年次記録を編集" : "年次記録を追加"
-  ));
 
   grid.className = "form-grid nisa-record-form-grid";
   [
@@ -3445,7 +3498,9 @@ function renderNisaRecordForm(container, member) {
   }
 
   form.appendChild(buttonRow);
-  container.appendChild(form);
+  disclosure.appendChild(disclosureSummary);
+  disclosure.appendChild(form);
+  container.appendChild(disclosure);
 }
 
 // NISA年次記録の入力値を取得します。
