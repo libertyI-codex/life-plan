@@ -999,7 +999,111 @@ textarea {
 }
 
 .dollar-insurance-chart-list .chart-row {
-  grid-template-columns: 72px minmax(120px, 1fr) 220px;
+  grid-template-columns: 58px minmax(160px, 1fr) minmax(270px, 310px);
+}
+
+.dollar-insurance-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 0 0 10px 70px;
+  color: #66757d;
+  font-size: 0.78rem;
+}
+
+.dollar-insurance-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dollar-insurance-legend-item::before {
+  display: inline-block;
+  content: "";
+}
+
+.dollar-insurance-cash-legend::before {
+  width: 20px;
+  height: 7px;
+  background: #2f7d73;
+  border-radius: 999px;
+}
+
+.dollar-insurance-premium-legend::before {
+  width: 2px;
+  height: 14px;
+  background: #956c24;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.75);
+}
+
+.dollar-insurance-chart-row {
+  min-width: 0;
+  padding: 8px 0;
+  border-bottom: 1px solid #edf0f1;
+}
+
+.dollar-insurance-chart-row:last-child {
+  border-bottom: 0;
+}
+
+.dollar-insurance-bar-wrap {
+  position: relative;
+  overflow: visible;
+}
+
+.dollar-insurance-cash-bar {
+  min-width: 0;
+}
+
+.dollar-insurance-premium-marker {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 2px;
+  background: #956c24;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.78);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.dollar-insurance-chart-value {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  text-align: right;
+}
+
+.dollar-insurance-chart-primary {
+  color: #33454d;
+  font-size: 0.86rem;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.dollar-insurance-chart-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px 6px;
+  color: #6a777f;
+  font-size: 0.76rem;
+  line-height: 1.45;
+}
+
+.dollar-insurance-paid-value,
+.dollar-insurance-return-rate {
+  white-space: nowrap;
+}
+
+.dollar-insurance-value-separator {
+  color: #a8b1b5;
+}
+
+.dollar-insurance-return-rate.is-recovered {
+  color: #1f6f5f;
+  font-weight: 700;
 }
 
 .life-plan-table-compact {
@@ -1194,7 +1298,45 @@ textarea {
   }
 
   .dollar-insurance-chart-list .chart-row {
-    grid-template-columns: 54px minmax(120px, 1fr);
+    grid-template-columns: 42px minmax(0, 1fr);
+    gap: 5px 8px;
+    padding: 8px 0;
+  }
+
+  .dollar-insurance-chart-legend {
+    gap: 8px 14px;
+    margin: 0 0 8px 50px;
+    font-size: 0.72rem;
+  }
+
+  .dollar-insurance-chart-row .chart-year {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: center;
+    font-size: 0.82rem;
+  }
+
+  .dollar-insurance-chart-row .dollar-insurance-bar-wrap {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .dollar-insurance-chart-row .dollar-insurance-chart-value {
+    grid-column: 2;
+    grid-row: 2;
+    text-align: left;
+  }
+
+  .dollar-insurance-chart-primary {
+    font-size: 0.8rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .dollar-insurance-chart-secondary {
+    justify-content: flex-start;
+    gap: 1px 5px;
+    font-size: 0.71rem;
   }
 
   .checkbox-grid {

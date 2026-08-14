@@ -4072,7 +4072,36 @@ function handleDollarInsuranceFormSubmit(event) {
   }
 }
 
-// ドル建終身保険の簡易バーグラフを表示します。
+// 解約返戻金推移で表示する返戻率を既存値から取得し、必要な場合だけ表示用に補完します。
+function getDollarInsuranceDisplayReturnRate(row) {
+  const cashValueUsd = toNumber(row && row.cashValueUsd);
+  const cumulativePremiumUsd = toNumber(row && row.cumulativePremiumUsd);
+  const rawReturnRate = row ? row.returnRate : null;
+  const storedReturnRate = Number(rawReturnRate);
+  const hasStoredReturnRate =
+    rawReturnRate !== null &&
+    rawReturnRate !== undefined &&
+    String(rawReturnRate).trim() !== "" &&
+    Number.isFinite(storedReturnRate);
+
+  if (hasStoredReturnRate && (storedReturnRate !== 0 || cashValueUsd === 0)) {
+    return Math.max(0, storedReturnRate);
+  }
+
+  return cumulativePremiumUsd > 0
+    ? Math.max(0, (cashValueUsd / cumulativePremiumUsd) * 100)
+    : 0;
+}
+
+// 解約返戻金推移用に返戻率を小数1桁で表示します。
+function formatDollarInsuranceReturnRate(row) {
+  return `${getDollarInsuranceDisplayReturnRate(row).toLocaleString("ja-JP", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1
+  })}%`;
+}
+
+// ドル建終身保険の解約返戻金と払込済額を同じUSDスケールで表示します。
 function renderDollarInsuranceChart() {
   const chart = getElement("dollar-insurance-chart");
 
@@ -4092,30 +4121,95 @@ function renderDollarInsuranceChart() {
   }
 
   const chartList = document.createElement("div");
-  const maxCashValue = schedule.reduce(function (maxValue, row) {
-    return Math.max(maxValue, toNumber(row.cashValueUsd));
+  const maxComparisonValue = schedule.reduce(function (maxValue, row) {
+    return Math.max(
+      maxValue,
+      toNumber(row.cashValueUsd),
+      toNumber(row.cumulativePremiumUsd)
+    );
   }, 0);
-  const chartMax = maxCashValue > 0 ? maxCashValue : 1;
+  const chartMax = maxComparisonValue > 0 ? maxComparisonValue : 1;
+  const legend = document.createElement("div");
+  const cashLegend = document.createElement("span");
+  const premiumLegend = document.createElement("span");
 
   chartList.className = "chart-list dollar-insurance-chart-list";
+  legend.className = "dollar-insurance-chart-legend";
+  cashLegend.className = "dollar-insurance-legend-item dollar-insurance-cash-legend";
+  premiumLegend.className = "dollar-insurance-legend-item dollar-insurance-premium-legend";
+  cashLegend.textContent = "解約返戻金";
+  premiumLegend.textContent = "払込済額";
+  legend.appendChild(cashLegend);
+  legend.appendChild(premiumLegend);
   chart.appendChild(createTextElement("h3", "list-title", "解約返戻金推移"));
+  chart.appendChild(legend);
 
   schedule.forEach(function (row) {
     const chartRow = document.createElement("div");
     const barWrap = document.createElement("div");
     const bar = document.createElement("div");
+    const premiumMarker = document.createElement("div");
+    const valueArea = document.createElement("div");
+    const primaryValue = document.createElement("div");
+    const secondaryValue = document.createElement("div");
+    const paidValue = document.createElement("span");
+    const separator = document.createElement("span");
+    const returnRateValue = document.createElement("span");
     const cashValueUsd = toNumber(row.cashValueUsd);
-    const widthPercent = Math.max(0, Math.min(100, (cashValueUsd / chartMax) * 100));
+    const cumulativePremiumUsd = toNumber(row.cumulativePremiumUsd);
+    const returnRate = getDollarInsuranceDisplayReturnRate(row);
+    const cashWidthPercent = Math.max(0, Math.min(100, (cashValueUsd / chartMax) * 100));
+    const premiumPositionPercent = Math.max(
+      0,
+      Math.min(100, (cumulativePremiumUsd / chartMax) * 100)
+    );
 
-    chartRow.className = "chart-row";
-    barWrap.className = "chart-bar-wrap";
-    bar.className = "chart-bar";
-    bar.style.width = `${widthPercent}%`;
+    chartRow.className = "chart-row dollar-insurance-chart-row";
+    chartRow.dataset.cashValueUsd = String(cashValueUsd);
+    chartRow.dataset.cumulativePremiumUsd = String(cumulativePremiumUsd);
+    chartRow.dataset.returnRate = String(returnRate);
+    chartRow.dataset.chartMax = String(chartMax);
+    chartRow.dataset.cashWidthPercent = String(cashWidthPercent);
+    chartRow.dataset.premiumPositionPercent = String(premiumPositionPercent);
+    barWrap.className = "chart-bar-wrap dollar-insurance-bar-wrap";
+    barWrap.setAttribute("role", "img");
+    barWrap.setAttribute(
+      "aria-label",
+      `解約返戻金 ${formatUsd(cashValueUsd)}、払込済 ${formatUsd(cumulativePremiumUsd)}`
+    );
+    bar.className = "chart-bar dollar-insurance-cash-bar";
+    bar.style.width = `${cashWidthPercent}%`;
+    bar.title = `解約返戻金 ${formatUsd(cashValueUsd)}`;
+    premiumMarker.className = "dollar-insurance-premium-marker";
+    premiumMarker.style.left = `${premiumPositionPercent}%`;
+    premiumMarker.title = `払込済 ${formatUsd(cumulativePremiumUsd)}`;
+    bar.setAttribute("aria-hidden", "true");
+    premiumMarker.setAttribute("aria-hidden", "true");
+
+    valueArea.className = "chart-value dollar-insurance-chart-value";
+    primaryValue.className = "dollar-insurance-chart-primary";
+    primaryValue.textContent = `${formatUsd(cashValueUsd)} / ${formatYen(cashValueUsd * exchangeRate)}`;
+    secondaryValue.className = "dollar-insurance-chart-secondary";
+    paidValue.className = "dollar-insurance-paid-value";
+    paidValue.textContent = `払込済 ${formatUsd(cumulativePremiumUsd)}`;
+    separator.className = "dollar-insurance-value-separator";
+    separator.textContent = "｜";
+    returnRateValue.className = "dollar-insurance-return-rate";
+    if (returnRate >= 100) {
+      returnRateValue.classList.add("is-recovered");
+    }
+    returnRateValue.textContent = `返戻率 ${formatDollarInsuranceReturnRate(row)}`;
+    secondaryValue.appendChild(paidValue);
+    secondaryValue.appendChild(separator);
+    secondaryValue.appendChild(returnRateValue);
+    valueArea.appendChild(primaryValue);
+    valueArea.appendChild(secondaryValue);
 
     chartRow.appendChild(createTextElement("div", "chart-year", `${toNumber(row.age)}歳`));
     barWrap.appendChild(bar);
+    barWrap.appendChild(premiumMarker);
     chartRow.appendChild(barWrap);
-    chartRow.appendChild(createTextElement("div", "chart-value", `${formatUsd(cashValueUsd)} / ${formatYen(cashValueUsd * exchangeRate)}`));
+    chartRow.appendChild(valueArea);
     chartList.appendChild(chartRow);
   });
 
