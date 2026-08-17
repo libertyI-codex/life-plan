@@ -1261,10 +1261,10 @@ function getEventYear(event, data) {
 function calculateTotalAssets(data) {
   const assets = data.assets || {};
 
+  // 保険解約返戻金は参考情報として保持し、総資産には含めません。
   return (
     calculateCashTotal(data) +
     calculateInvestmentTotal(data) +
-    toNumber(assets.insurance) +
     toNumber(assets.otherAssets)
   );
 }
@@ -3041,11 +3041,20 @@ function renderFinanceForm() {
     note: "日本株式・米国株式・投資信託などを入力します。合計を総資産に反映します。"
   });
 
-  appendFinanceFormGroup(form, "その他資産・負債", [
-    { id: "finance-assets-insurance", label: "保険解約返戻金", value: assets.insurance },
-    { id: "finance-assets-other-assets", label: "その他資産", value: assets.otherAssets },
-    { id: "finance-assets-liabilities", label: "負債", value: assets.liabilities }
-  ]);
+  appendFinanceFormGroup(
+    form,
+    "その他資産・負債",
+    [
+      {
+        id: "finance-assets-insurance",
+        label: "保険解約返戻金（参考・総資産外）",
+        value: assets.insurance
+      },
+      { id: "finance-assets-other-assets", label: "その他資産", value: assets.otherAssets },
+      { id: "finance-assets-liabilities", label: "負債", value: assets.liabilities }
+    ],
+    "保険解約返戻金は参考情報として保存し、総資産・純資産・年末資産見込みには含めません。"
+  );
 
   appendFinanceFormGroup(form, "収入", [
     { id: "finance-income-salary", label: "手取り年収", value: income.salary },
