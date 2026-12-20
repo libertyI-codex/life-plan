@@ -7,6 +7,14 @@ let editingFamilyId = null;
 let lifePlanUiState = null;
 let editingNisaRecordIds = {};
 
+// 最後に読み込んだ原文を比較用に保持し、別タブの変更を上書きしないようにします。
+const BACKUP_KEY = "lifePlanLocal.backups.v1";
+const BACKUP_LIMIT = 10;
+let storedText = null;
+let recoveryMessage = "";
+let applyingSave = false;
+let needsMigrationBackup = false;
+
 // 2024年以降のNISA制度で使う固定値を1か所にまとめます。
 const NISA_RULES = Object.freeze({
   startYear: 2024,
@@ -42,6 +50,9 @@ function getInitialDataCopy() {
     initialData = cloneData(initialLifePlanData);
   }
 
+  // 同梱の初期サンプルには住宅ローン以外の負債はありません。
+  initialData.assets.otherLiabilities = 0;
+  initialData.mortgage = { currentBalance: toNumber(initialData.assets.liabilities) };
   return ensureDataShape(initialData);
 }
 
@@ -68,6 +79,7 @@ function getDefaultUiState() {
       family: false,
       events: false,
       finance: false,
+      history: false,
       nisa: false,
       mortgageSchedule: false,
       dollarInsurance: false,
@@ -90,6 +102,7 @@ function getDefaultUiState() {
       annualBalance: true,
       yearEndAssets: true,
       mortgage: true,
+      loanPayments: false,
       netAssets: true,
       dollarInsurance: true
     },
@@ -457,9 +470,7 @@ function normalizeNisaMember(member, memberIndex, family) {
 
   return {
     id: hasValue(source.id) ? String(source.id) : `nisa-member-${memberIndex + 1}`,
-    familyMemberId: hasValue(source.familyMemberId)
-      ? String(source.familyMemberId)
-      : defaultFamilyMemberId,
+    familyMemberId: "familyMemberId" in source ? (source.familyMemberId || "") : defaultFamilyMemberId,
     fallbackName: hasValue(source.fallbackName) ? String(source.fallbackName) : fallbackName,
     records: normalizeNisaRecords(source.records, memberIndex)
   };
@@ -573,9 +584,12 @@ function ensureDataShape(data) {
   syncLegacyFinanceFields(shapedData);
 
   if (!hasValue(shapedData.mortgage.currentBalance)) {
-    shapedData.mortgage.currentBalance = hasValue(shapedData.assets.liabilities)
-      ? toNumber(shapedData.assets.liabilities)
-      : 25000000;
+    // 内訳未確認の旧負債は従来の扱いを継続。未入力の借入を新規に作らない。
+    shapedData.mortgage.currentBalance = hasValue(shapedData.assets.otherLiabilities)
+      ? 0 : toNumber(shapedData.assets.liabilities);
+  }
+  if (hasValue(shapedData.assets.otherLiabilities)) {
+    shapedData.assets.liabilities = calculateLiabilities(shapedData);
   }
 
   if (!hasValue(shapedData.mortgage.annualInterestRate)) {
@@ -585,7 +599,7 @@ function ensureDataShape(data) {
   if (!hasValue(shapedData.mortgage.monthlyPayment)) {
     shapedData.mortgage.monthlyPayment = hasValue(shapedData.expenses.mortgageMonthly)
       ? toNumber(shapedData.expenses.mortgageMonthly)
-      : 80000;
+      : 0;
   }
 
   if (!shapedData.dollarInsurance || typeof shapedData.dollarInsurance !== "object") {
@@ -628,8 +642,15 @@ function ensureDataShape(data) {
     shapedData.dollarInsurance.schedule = parseDollarInsuranceScheduleText(shapedData.dollarInsurance.scheduleText);
   }
 
+  restoreMissingRates(shapedData.dollarInsurance);
   ensureNisaManagementShape(shapedData);
-  syncLegacyFinanceFields(shapedData);
+  shapedData.balanceSnapshots ??= [];
+  const loan = shapedData.mortgage;
+  loan.expenseMode ??= "manual";
+  loan.linkedItemId ??= "";
+  loan.paymentDay ??= 27;
+  loan.rateChanges ??= [];
+  loan.prepayments ??= [];
   return shapedData;
 }
 
@@ -672,6 +693,7 @@ function getCollapsibleSectionConfigs() {
     { key: "family", sectionId: "family-section", headingId: "family-heading" },
     { key: "events", sectionId: "event-section", headingId: "event-heading" },
     { key: "finance", sectionId: "finance-section", headingId: "finance-heading" },
+    { key: "history", sectionId: "history-section", headingId: "history-heading" },
     { key: "nisa", sectionId: "nisa-section", headingId: "nisa-heading" },
     { key: "mortgageSchedule", sectionId: "mortgage-schedule-section", headingId: "mortgage-schedule-heading" },
     { key: "dollarInsurance", sectionId: "dollar-insurance-section", headingId: "dollar-insurance-heading" },
@@ -908,58 +930,258 @@ function ensureDashboardCard(valueId, label) {
   dashboardGrid.appendChild(card);
 }
 
-// localStorage から保存済みデータを読み込みます。
-function loadData() {
-  try {
-    const savedData = localStorage.getItem(getStorageKey());
+// 未確定のフォームはDOMごと保持し、金額の入力途中や追加・削除した明細も失わないようにします。
+function getDrafts() {
+  return Array.from(document.querySelectorAll("[data-unsaved]"));
+}
 
-    if (!savedData) {
-      return getInitialDataCopy();
-    }
-
-    return ensureDataShape(JSON.parse(savedData) || getInitialDataCopy());
-  } catch (error) {
-    console.warn("データの読み込みに失敗しました。初期データを使用します。", error);
-    return getInitialDataCopy();
+function updateDraftNotice() {
+  const drafts = getDrafts();
+  const notice = getElement("draft-notice");
+  if (notice) {
+    const names = [...new Set(drafts.map(form => form.dataset.unsaved))];
+    notice.textContent = names.length ? "未保存：" + names.join("、") + "。各欄で保存・追加・更新してください。" : "";
   }
 }
 
-// 現在のデータを localStorage に保存します。
-function saveData() {
+function markDraft(form) {
+  if (!form) return;
+  const status = getElement("app-message");
+  if (status?.classList.contains("message-success")) status.textContent = "";
+  form.dataset.unsaved = form.closest("section").querySelector("h2").textContent;
+  if (form.id === "finance-form") {
+    getElement("finance-error").textContent = "";
+  }
+  if (form.id === "finance-form" || form.id === "snapshot-form") updateFinanceItemTotals();
+  updateDraftNotice();
+}
+
+function trackDraft(event) {
+  const form = event.target.closest("form, .nisa-member-selector");
+  if (form) markDraft(form);
+}
+
+function confirmEditSwitch(formId) {
+  const form = getElement(formId);
+  return !form?.dataset.unsaved || confirm("この入力欄の未保存の内容を破棄して編集を切り替えますか？");
+}
+
+function restoreDrafts(drafts) {
+  for (const draft of drafts) {
+    const fresh = getElement(draft.id);
+    if (!fresh || fresh === draft) continue;
+    // 家族の追加・改名だけは新しい選択肢を反映し、選択中のIDを維持します。
+    for (const select of draft.querySelectorAll("select")) {
+      if (select.id === "loan-linked-item" || select.id === "loan-expense-mode") continue;
+      const updated = getElement(select.id);
+      if (!updated) continue;
+      const selected = select.value;
+      const oldOption = select.selectedOptions[0];
+      select.replaceChildren(...updated.options);
+      if (oldOption && !Array.from(select.options).some(option => option.value === selected)) {
+        select.appendChild(oldOption);
+      }
+      select.value = selected;
+    }
+    const box = fresh.closest("details");
+    if (box && draft.closest("details")?.open) box.open = true;
+    fresh.replaceWith(draft);
+    if (draft.classList.contains("nisa-record-form")) updateNisaEditorTitle(draft);
+    if (draft.id === "finance-form") {
+      const memo = getElement("snapshot-memo");
+      if (memo.value === memo.dataset.original) {
+        memo.value = lifePlanData.balanceSnapshots.find(row => row.baseDate === getInputValue("balance-date"))?.memo ?? "";
+        memo.dataset.original = memo.value;
+      }
+      updateFinanceItemTotals();
+    }
+  }
+  updateDraftNotice();
+}
+
+function refreshNisaForms(skipId) {
+  const drafts = getDrafts().filter(draft => draft.id !== skipId);
+  renderNisaSection();
+  restoreDrafts(drafts);
+}
+
+// 初回起動と破損を区別します。旧形式の原文は、次の書き込み前まで変更しません。
+function loadData() {
   try {
-    localStorage.setItem(getStorageKey(), JSON.stringify(lifePlanData));
-    showMessage("保存しました", "success");
+    storedText = localStorage.getItem(getStorageKey());
+    if (storedText === null) return getInitialDataCopy();
+    const original = parsePlanJson(storedText);
+    const prepared = preparePlan(original);
+    needsMigrationBackup = JSON.stringify(original) !== JSON.stringify(prepared.data);
+    return prepared.data;
+  } catch (error) {
+    recoveryMessage = storedText === null
+      ? "保存領域を読み取れません。ブラウザの権限を確認して再読み込みしてください。"
+      : "保存データを開けません。原文を取り出し、正常な履歴かJSONから復元してください。" + error.message;
+    return null;
+  }
+}
+
+// 履歴の破損を「履歴なし」と扱うと過去の正常データまで消えるため、上書きを停止します。
+function readBackups() {
+  const raw = localStorage.getItem(BACKUP_KEY);
+  if (raw === null) return [];
+  const entries = JSON.parse(raw);
+  requireValid(Array.isArray(entries) && entries.every(entry =>
+    entry && typeof entry.reason === "string" && Number.isFinite(Date.parse(entry.savedAt)) &&
+    entry.data && typeof entry.data === "object" && !Array.isArray(entry.data)),
+    "バックアップ履歴を読み取れません");
+  return entries;
+}
+
+function checkCurrentVersion() {
+  requireValid(localStorage.getItem(getStorageKey()) === storedText,
+    "別のタブで家計データが変更されました。入力を控えてから再読み込みしてください。");
+}
+
+// 現在の正常な原文を退避します。退避できなければ家計データに書き込みません。
+function backupCurrent(reason) {
+  if (storedText === null || recoveryMessage) return;
+  const data = parsePlanJson(storedText);
+  const contents = JSON.stringify(data);
+  const history = readBackups();
+  if (history.length && JSON.stringify(history[0].data) === contents) return;
+  const updated = history.filter(entry => JSON.stringify(entry.data) !== contents);
+  updated.unshift({
+    savedAt: new Date().toISOString(),
+    reason: (needsMigrationBackup ? "旧形式の移行前・" : "") + reason,
+    data
+  });
+  checkCurrentVersion();
+  localStorage.setItem(BACKUP_KEY, JSON.stringify(updated.slice(0, BACKUP_LIMIT)));
+}
+
+function reportSaveError(error) {
+  const reason = error.name === "QuotaExceededError" ? "容量不足です。JSONを端末に退避し、空き容量を確認してください。"
+    : error.name === "SecurityError" ? "保存権限を確認してください。"
+    : error instanceof SyntaxError ? "JSONの形式を確認してください。"
+    : error.message;
+  showMessage("保存を中止しました。" + reason, "error");
+}
+
+// 保存先を再確認し、退避と書き込みに成功した後だけ画面と編集状態を切り替えます。
+function commitPlan(prepared, reason, message, options = {}) {
+  const { replace = false, formId = "" } = options;
+  const previous = {
+    data: lifePlanData, results: lifePlanResults, raw: storedText, recovery: recoveryMessage,
+    family: editingFamilyId, event: editingEventId, nisa: { ...editingNisaRecordIds }
+  };
+  const drafts = getDrafts();
+  let written = false;
+  let nextText;
+  try {
+    requireValid(!recoveryMessage || (replace && storedText !== null), "復旧モード中は通常保存できません");
+    nextText = JSON.stringify(prepared.data);
+    checkCurrentVersion();
+    if (nextText !== storedText) {
+      backupCurrent(reason);
+      checkCurrentVersion();
+      localStorage.setItem(getStorageKey(), nextText);
+      written = true;
+    }
+    applyingSave = true;
+    lifePlanData = prepared.data;
+    storedText = nextText;
+    recoveryMessage = "";
+    if (replace || formId === "family-form") editingFamilyId = null;
+    if (replace || formId === "event-form") editingEventId = null;
+    if (replace) editingNisaRecordIds = {};
+    if (options.nisaMemberId) delete editingNisaRecordIds[options.nisaMemberId];
+    renderAll(prepared.results);
+    restoreDrafts(replace ? [] : drafts.filter(draft => draft.id !== formId));
+    needsMigrationBackup = false;
+    showMessage(message, "success");
     return true;
   } catch (error) {
-    console.warn("データの保存に失敗しました。", error);
-    showMessage("保存に失敗しました", "error");
+    if (applyingSave) {
+      lifePlanData = previous.data;
+      lifePlanResults = previous.results;
+      storedText = previous.raw;
+      recoveryMessage = previous.recovery;
+      editingFamilyId = previous.family;
+      editingEventId = previous.event;
+      editingNisaRecordIds = previous.nisa;
+      try {
+        // 別タブが既に更新していれば、ロールバックでその変更を壊さない。
+        if (written && localStorage.getItem(getStorageKey()) === nextText) {
+          if (storedText === null) localStorage.removeItem(getStorageKey());
+          else localStorage.setItem(getStorageKey(), storedText);
+        }
+      } catch {
+        recoveryMessage = "保存状態を復旧できませんでした。再読み込みし、バックアップ履歴を確認してください。";
+      }
+      applyingSave = false;
+      try {
+        if (recoveryMessage) renderRecovery();
+        else renderAll(previous.results);
+        restoreDrafts(drafts);
+      } catch {
+        showMessage("反映に失敗しました。再読み込みしてバックアップを確認してください。", "error");
+        return false;
+      }
+    }
+    reportSaveError(error);
+    return false;
+  } finally {
+    applyingSave = false;
+  }
+}
+
+// 全フォームが共通の確定処理を使い、失敗時は入力中のDOMを残します。
+function saveChange(reason, message, change, options = {}) {
+  try {
+    requireValid(!recoveryMessage && lifePlanData, "データ管理から復元してください");
+    const candidate = cloneData(lifePlanData);
+    change(candidate);
+    return commitPlan(preparePlan(candidate), reason, message, options);
+  } catch (error) {
+    reportSaveError(error);
     return false;
   }
 }
 
-// 初期データに戻し、計算結果も作り直します。
-function resetData() {
-  const shouldReset = confirm("初期データに戻します。よろしいですか？");
-
-  if (!shouldReset) {
-    return;
+function saveData() {
+  if (getDrafts().length) {
+    showMessage("未保存の入力があります。各入力欄の保存・追加・更新を先に行ってください。", "error");
+    return false;
   }
+  return saveChange("確定データの保存前", "確定済みデータを保存しました", () => {});
+}
 
-  lifePlanData = ensureDataShape(getInitialDataCopy());
-  editingEventId = null;
-  editingFamilyId = null;
-  editingNisaRecordIds = {};
-  lifePlanResults = calculateLifePlan(lifePlanData);
-
+function replacePlan(input, reason, message) {
   try {
-    localStorage.setItem(getStorageKey(), JSON.stringify(lifePlanData));
-    renderAll();
-    showMessage("初期データに戻しました", "success");
+    const prepared = preparePlan(input);
+    const data = prepared.data;
+    const summary = [
+      reason + "を実行しますか？",
+      data.settings.startYear + "〜" + data.settings.endYear + "年、家族" + data.family.length +
+        "人、イベント" + data.events.length + "件",
+      "総資産 " + formatYen(calculateTotalAssets(data)) + "、NISA " +
+        data.nisaManagement.members.reduce((sum, member) => sum + member.records.length, 0) + "件",
+      "資産履歴 " + data.balanceSnapshots.length + "件、繰上返済 " + data.mortgage.prepayments.length + "件",
+      hasValue(data.assets.otherLiabilities) ? "" : "旧負債の内訳は資産設定で確認してください。",
+      getDrafts().length ? "未保存の入力も破棄されます。" : "",
+      recoveryMessage ? "元の破損データは置き換わります。原文を取り出してから復元してください。"
+        : "現在の家計データを置き換えます。"
+    ].filter(Boolean).join("\n");
+    if (!confirm(summary)) {
+      showMessage(reason + "をキャンセルしました", "success");
+      return false;
+    }
+    return commitPlan(prepared, reason + "前", message, { replace: true });
   } catch (error) {
-    console.warn("初期データの保存に失敗しました。", error);
-    renderAll();
-    showMessage("初期データに戻しましたが、保存に失敗しました", "error");
+    reportSaveError(error);
+    return false;
   }
+}
+
+function resetData() {
+  if (!recoveryMessage) replacePlan(getInitialDataCopy(), "初期化", "初期データに戻しました");
 }
 
 // 画面下部のメッセージ欄に結果を表示します。
@@ -1038,13 +1260,6 @@ function formatUsdForTable(value) {
     : formatUsd(value);
 }
 
-// パーセント値を読みやすく表示します。
-function formatPercent(value) {
-  return `${toNumber(value).toLocaleString("ja-JP", {
-    maximumFractionDigits: 2
-  })}%`;
-}
-
 // 生年月日文字列の先頭4桁から生年を取得します。
 function getBirthYear(birthDate) {
   const birthYear = Number(String(birthDate || "").slice(0, 4));
@@ -1067,98 +1282,94 @@ function hasValue(value) {
   return value !== null && value !== undefined && value !== "";
 }
 
-// USD、%、円、空白などを取り除き、数値だけを取り出します。
-function parseFlexibleNumber(value) {
-  const cleanedText = String(value || "")
-    .replace(/USD/gi, "")
-    .replace(/米ドル/g, "")
-    .replace(/USドル/g, "")
-    .replace(/[,$￥円%]/g, "")
-    .replace(/\s/g, "")
-    .replace(/[^\d.-]/g, "");
-
-  if (!/\d/.test(cleanedText)) {
-    return Number.NaN;
-  }
-
-  return Number(cleanedText);
-}
-
-// 変換できない場合は0として扱います。
-function parseFlexibleNumberOrZero(value) {
-  const parsedValue = parseFlexibleNumber(value);
-  return Number.isNaN(parsedValue) ? 0 : parsedValue;
-}
-
-// カンマ区切りで数値の桁区切りが混ざった行を、8列に近づけて分割します。
+// 桁区切りと列区切りを推測しません。引用符の中のカンマと二重引用符だけを展開します。
 function splitDollarInsuranceCsvLine(line) {
-  if (line.includes("\t")) {
-    return line.split("\t");
-  }
-
-  const tokens = line.split(",");
-
-  if (tokens.length <= 8) {
-    return tokens;
-  }
-
-  const fields = [tokens[0] || "", tokens[1] || ""];
-  let index = 2;
-
-  while (fields.length < 7 && index < tokens.length) {
-    let fieldText = tokens[index] || "";
-    index += 1;
-
-    while (
-      index < tokens.length &&
-      !fieldText.includes(".") &&
-      /^\s*\d{3}(?:\.\d+)?(?:\s*(?:USD|米ドル|USドル|円|%)?)?\s*$/i.test(tokens[index] || "")
-    ) {
-      fieldText = `${fieldText},${tokens[index]}`;
-      index += 1;
+  const separator = line.includes("\t") ? "\t" : ",";
+  const fields = [];
+  let field = "";
+  let quoted = false;
+  let closed = false;
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i];
+    if (quoted) {
+      if (char !== '"') field += char;
+      else if (line[i + 1] === '"') { field += '"'; i++; }
+      else { quoted = false; closed = true; }
+    } else if (char === separator) {
+      fields.push(field.trim());
+      field = "";
+      closed = false;
+    } else if (char === '"') {
+      requireValid(!field.trim() && !closed, "引用符の位置が不正です");
+      quoted = true;
+    } else {
+      requireValid(!closed || !char.trim(), "引用符の後に不正な文字があります");
+      field += char;
     }
-
-    fields.push(fieldText);
   }
-
-  fields.push(tokens.slice(index).join(","));
+  requireValid(!quoted, "引用符が閉じていません");
+  fields.push(field.trim());
+  requireValid(fields.length === 8, "8列必要です。桁区切りのある金額は引用符で囲むか、タブ区切りにしてください");
   return fields;
 }
 
-// CSV風テキストの1行をドル建終身保険の行データへ変換します。
-function parseDollarInsuranceScheduleLine(line) {
-  const columns = splitDollarInsuranceCsvLine(line).map(function (column) {
-    return String(column || "").trim();
-  });
-  const policyYear = parseFlexibleNumber(columns[0]);
-  const age = parseFlexibleNumber(columns[1]);
-
-  if (Number.isNaN(policyYear) || Number.isNaN(age)) {
-    return null;
+function insuranceNumber(text, column) {
+  if (!text) {
+    requireValid(column > 2, "保険年度と年齢は必須です");
+    return column === 6 ? null : 0;
   }
-
-  return {
-    policyYear: Math.trunc(policyYear),
-    age: Math.trunc(age),
-    cumulativePremiumUsd: parseFlexibleNumberOrZero(columns[2]),
-    deathBenefitUsd: parseFlexibleNumberOrZero(columns[3]),
-    cashValueUsd: parseFlexibleNumberOrZero(columns[4]),
-    returnRate: parseFlexibleNumberOrZero(columns[5]),
-    reducedPaidUpInsuranceUsd: parseFlexibleNumberOrZero(columns[6]),
-    elapsedPeriod: columns[7] || ""
-  };
+  const cleaned = column === 6 ? text.replace(/[%％]$/, "").trim()
+    : column <= 2 ? text.replace(column === 1 ? /年$/ : /歳$/, "").trim()
+    : text.replace(/^(?:USD|米ドル|USドル|[$￥])\s*|\s*(?:USD|米ドル|USドル|円)$/gi, "");
+  requireValid(/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(cleaned),
+    column + "列目の数値が不正です");
+  return Number(cleaned.replace(/,/g, ""));
 }
 
-// CSV風テキスト全体を解約返戻金推移データへ変換します。
+// TSV末尾の空列も保持し、不正行が1行でもあれば取り込み全体を中止します。
 function parseDollarInsuranceScheduleText(scheduleText) {
-  return String(scheduleText || "")
-    .split(/\r?\n/)
-    .map(function (line) {
-      return line.trim();
-    })
-    .filter(Boolean)
-    .map(parseDollarInsuranceScheduleLine)
-    .filter(Boolean);
+  const rows = [];
+  let first = true;
+  String(scheduleText || "").split(/\r\n?|\n/).forEach((line, index) => {
+    if (!line.trim()) return;
+    try {
+      const fields = splitDollarInsuranceCsvLine(line);
+      if (first && /^(保険年度|年度|policy\s*year)$/i.test(fields[0]) && /^(年齢|age)$/i.test(fields[1])) {
+        first = false;
+        return;
+      }
+      first = false;
+      const values = fields.slice(0, 7).map((text, i) => insuranceNumber(text, i + 1));
+      rows.push({
+        policyYear: values[0], age: values[1], cumulativePremiumUsd: values[2],
+        deathBenefitUsd: values[3], cashValueUsd: values[4], returnRate: values[5],
+        reducedPaidUpInsuranceUsd: values[6], elapsedPeriod: fields[7]
+      });
+    } catch (error) {
+      throw new Error("保険CSV " + (index + 1) + "行目：" + error.message);
+    }
+  });
+  requireValid(!scheduleText.trim() || rows.length, "保険のデータ行がありません");
+  validateInsuranceRows(rows);
+  return rows;
+}
+
+// 旧版で0に変換された空欄は、原文と金額が一致して空欄と確認できる場合だけ戻します。
+function restoreMissingRates(policy) {
+  if (!policy.scheduleText || !policy.schedule.some(row => row.returnRate === 0)) return;
+  let parsed;
+  try {
+    parsed = parseDollarInsuranceScheduleText(policy.scheduleText);
+  } catch {
+    return; // 旧形式の原文が曖昧な場合、既存の解析済み配列を優先します。
+  }
+  const byAge = new Map(parsed.map(row => [row.age, row]));
+  for (const row of policy.schedule) {
+    const source = byAge.get(row.age);
+    if (source && source.policyYear === row.policyYear && source.returnRate === null &&
+        source.cashValueUsd === row.cashValueUsd && source.cumulativePremiumUsd === row.cumulativePremiumUsd &&
+        row.returnRate === 0) row.returnRate = null;
+  }
 }
 
 // JSONから読み込んだ解約返戻金配列を安全な形に整えます。
@@ -1175,14 +1386,12 @@ function normalizeDollarInsuranceSchedule(schedule) {
         cumulativePremiumUsd: toNumber(row.cumulativePremiumUsd),
         deathBenefitUsd: toNumber(row.deathBenefitUsd),
         cashValueUsd: toNumber(row.cashValueUsd),
-        returnRate: toNumber(row.returnRate),
+        returnRate: hasValue(row.returnRate) ? toNumber(row.returnRate) : null,
         reducedPaidUpInsuranceUsd: toNumber(row.reducedPaidUpInsuranceUsd),
         elapsedPeriod: String(row.elapsedPeriod || "")
       };
     })
-    .filter(function (row) {
-      return row && row.policyYear > 0 && row.age > 0;
-    });
+    .filter(row => row && row.policyYear > 0 && row.age >= 0);
 }
 
 // 対象者の年齢に一致するドル建終身保険の行を探します。
@@ -1210,7 +1419,7 @@ function getDollarInsuranceReferenceForYear(data, year) {
       dollarInsuranceCumulativePremiumJpy: 0,
       dollarInsuranceCashValueUsd: 0,
       dollarInsuranceCashValueJpy: 0,
-      dollarInsuranceReturnRate: 0
+      dollarInsuranceReturnRate: null
     };
   }
 
@@ -1225,7 +1434,7 @@ function getDollarInsuranceReferenceForYear(data, year) {
     dollarInsuranceCumulativePremiumJpy: cumulativePremiumUsd * exchangeRate,
     dollarInsuranceCashValueUsd: cashValueUsd,
     dollarInsuranceCashValueJpy: cashValueUsd * exchangeRate,
-    dollarInsuranceReturnRate: matchedRow ? toNumber(matchedRow.returnRate) : 0
+    dollarInsuranceReturnRate: matchedRow ? getDollarInsuranceDisplayReturnRate(matchedRow) : null
   };
 }
 
@@ -1269,10 +1478,16 @@ function calculateTotalAssets(data) {
   );
 }
 
-// 現在純資産を計算します。
-function calculateNetAssets(data) {
+// otherLiabilities がない旧形式は、利用者が内訳を確定するまで旧合計をそのまま使います。
+function calculateLiabilities(data) {
   const assets = data.assets || {};
-  return calculateTotalAssets(data) - toNumber(assets.liabilities);
+  return hasValue(assets.otherLiabilities)
+    ? toNumber(data.mortgage?.currentBalance) + assets.otherLiabilities
+    : toNumber(assets.liabilities);
+}
+
+function calculateNetAssets(data) {
+  return calculateTotalAssets(data) - calculateLiabilities(data);
 }
 
 // 年間収入を計算します。
@@ -1289,8 +1504,13 @@ function calculateAnnualIncome(data, year) {
 }
 
 // 通常の年間支出を計算します。
-function calculateAnnualRegularExpenses(data) {
-  return calculateMonthlyExpenseTotal(data) * 12 + calculateAnnualExpenseItemTotal(data);
+function calculateAnnualRegularExpenses(data, loanYear, year = data.settings.baseYear) {
+  const partial = data.settings.baseDate && year === data.settings.baseYear;
+  const budget = partial ? remainingCashFlow(data).expenses
+    : monthlyBudget(data) * 12 + calculateAnnualExpenseItemTotal(data);
+  if (data.mortgage?.expenseMode !== "auto") return budget;
+  const schedule = loanYear || calculateMortgageSchedule(data).find(row => row.year === year);
+  return budget + (schedule?.mortgageAnnualPayment ?? 0);
 }
 
 // 1人分のNISA枠を年順に計算します。DOMには依存しません。
@@ -1489,60 +1709,11 @@ function validateNisaMemberRecords(memberRecords, rules) {
 
 // 住宅ローン残高の年ごとの概算推移を計算します。
 function calculateMortgageSchedule(data) {
-  if (!data || !data.settings) {
-    return [];
-  }
-
-  const shapedData = ensureDataShape(data);
-  const startYear = Math.trunc(toNumber(shapedData.settings.startYear));
-  const endYear = Math.trunc(toNumber(shapedData.settings.endYear));
-  const baseYear = Math.trunc(toNumber(shapedData.settings.baseYear)) || startYear;
-  const projectionStartYear = Math.min(baseYear, startYear);
-
-  if (!startYear || !endYear || endYear < startYear) {
-    return [];
-  }
-
-  const mortgage = shapedData.mortgage || {};
-  const monthlyInterestRate = toNumber(mortgage.annualInterestRate) / 100 / 12;
-  const monthlyPayment = Math.max(toNumber(mortgage.monthlyPayment), 0);
-  const schedule = [];
-  let balance = Math.max(toNumber(mortgage.currentBalance), 0);
-
-  for (let year = projectionStartYear; year <= endYear; year += 1) {
-    const mortgageStartBalance = balance;
-    let mortgageAnnualPrincipal = 0;
-    let mortgageAnnualInterest = 0;
-
-    for (let month = 0; month < 12; month += 1) {
-      if (balance <= 0) {
-        balance = 0;
-        break;
-      }
-
-      const monthlyInterest = balance * monthlyInterestRate;
-      const principalPayment = Math.max(monthlyPayment - monthlyInterest, 0);
-      const actualPrincipalPayment = Math.min(principalPayment, balance);
-
-      mortgageAnnualInterest += monthlyInterest;
-      mortgageAnnualPrincipal += actualPrincipalPayment;
-      balance = Math.max(balance - actualPrincipalPayment, 0);
-    }
-
-    schedule.push({
-      year: year,
-      mortgageStartBalance: Math.round(mortgageStartBalance),
-      mortgageEndBalance: Math.round(balance),
-      mortgageAnnualPrincipal: Math.round(mortgageAnnualPrincipal),
-      mortgageAnnualInterest: Math.round(mortgageAnnualInterest)
-    });
-  }
-
-  return schedule;
+  return data?.settings ? projectMortgage(data).years : [];
 }
 
 // 年ごとのライフプラン結果を計算します。
-function calculateLifePlan(data) {
+function calculateLifePlan(data, loanYears) {
   if (!data || !data.settings) {
     return [];
   }
@@ -1558,7 +1729,8 @@ function calculateLifePlan(data) {
 
   const family = Array.isArray(data.family) ? data.family : [];
   const events = Array.isArray(data.events) ? data.events : [];
-  const mortgageSchedule = calculateMortgageSchedule(data);
+  const mortgageSchedule = loanYears || calculateMortgageSchedule(data);
+  const remainder = data.settings.baseDate ? remainingCashFlow(data) : null;
   const results = [];
   let startAssets = calculateTotalAssets(data);
 
@@ -1572,28 +1744,21 @@ function calculateLifePlan(data) {
     });
 
     const yearEvents = events.filter(function (event) {
-      return getEventYear(event, data) === year;
+      return getEventYear(event, data) === year && isPendingEvent(event, year, data.settings.baseDate);
     });
 
     const eventExpenseTotal = yearEvents.reduce(function (total, event) {
       return total + toNumber(event.amount);
     }, 0);
 
-    const annualIncome = calculateAnnualIncome(data, year);
-    const regularExpenses = calculateAnnualRegularExpenses(data);
-    const totalExpenses = regularExpenses + eventExpenseTotal;
+    const mortgageInfo = mortgageSchedule[year - projectionStartYear];
+    const annualIncome = remainder && year === baseYear ? remainder.income : calculateAnnualIncome(data, year);
+    const regularExpenses = calculateAnnualRegularExpenses(data, mortgageInfo, year);
+    // 通常返済は通常支出内。繰上返済はここだけで控除する。
+    const totalExpenses = regularExpenses + eventExpenseTotal + mortgageInfo.mortgagePrepayment;
     const annualBalance = annualIncome - totalExpenses;
     const endAssets = startAssets + annualBalance;
     const dollarInsuranceReference = getDollarInsuranceReferenceForYear(data, year);
-    const mortgageInfo =
-      mortgageSchedule.find(function (schedule) {
-        return schedule.year === year;
-      }) || {
-        mortgageStartBalance: 0,
-        mortgageEndBalance: 0,
-        mortgageAnnualPrincipal: 0,
-        mortgageAnnualInterest: 0
-      };
 
     if (year >= startYear) {
       results.push({
@@ -1613,7 +1778,9 @@ function calculateLifePlan(data) {
         mortgageEndBalance: mortgageInfo.mortgageEndBalance,
         mortgageAnnualPrincipal: mortgageInfo.mortgageAnnualPrincipal,
         mortgageAnnualInterest: mortgageInfo.mortgageAnnualInterest,
-        estimatedNetAssets: endAssets - mortgageInfo.mortgageEndBalance,
+        mortgageAnnualPayment: mortgageInfo.mortgageAnnualPayment,
+        mortgagePrepayment: mortgageInfo.mortgagePrepayment,
+        estimatedNetAssets: endAssets - mortgageInfo.mortgageEndBalance - toNumber(data.assets?.otherLiabilities),
         dollarInsuranceCumulativePremiumUsd: dollarInsuranceReference.dollarInsuranceCumulativePremiumUsd,
         dollarInsuranceCumulativePremiumJpy: dollarInsuranceReference.dollarInsuranceCumulativePremiumJpy,
         dollarInsuranceCashValueUsd: dollarInsuranceReference.dollarInsuranceCashValueUsd,
@@ -1641,9 +1808,7 @@ function renderDashboard() {
   const currentMortgageBalance = toNumber(lifePlanData.mortgage && lifePlanData.mortgage.currentBalance);
   const finalMortgageBalance = finalResult ? finalResult.mortgageEndBalance : 0;
   const finalEstimatedNetAssets = finalResult ? finalResult.estimatedNetAssets : 0;
-  const mortgagePayoffResult = lifePlanResults.find(function (result) {
-    return toNumber(result.mortgageEndBalance) <= 0 && toNumber(result.mortgageStartBalance) > 0;
-  });
+  const projection = projectMortgage(lifePlanData, { extend: true });
   const firstNegativeResult = lifePlanResults.find(function (result) {
     return toNumber(result.endAssets) < 0;
   });
@@ -1668,7 +1833,7 @@ function renderDashboard() {
   ensureDashboardCard("dashboard-final-net-assets", "最終年の純資産見込み");
   setElementText("dashboard-current-mortgage-balance", formatYen(currentMortgageBalance), false);
   setElementText("dashboard-final-mortgage-balance", formatYen(finalMortgageBalance), false);
-  setElementText("dashboard-mortgage-payoff-year", mortgagePayoffResult ? `${mortgagePayoffResult.year}年` : "未完済", false);
+  setElementText("dashboard-mortgage-payoff-year", payoffLabel(projection), false);
   setElementText("dashboard-final-net-assets", formatYen(finalEstimatedNetAssets), finalEstimatedNetAssets < 0);
 }
 
@@ -1743,9 +1908,11 @@ function startEditFamily(familyId) {
     return;
   }
 
+  if (!confirmEditSwitch("family-form")) return;
   editingFamilyId = familyId;
   openFormPanel("familyForm");
   renderFamilyForm();
+  updateDraftNotice();
 
   const formArea = getElement("family-form-area");
 
@@ -1763,6 +1930,7 @@ function startEditFamily(familyId) {
 function cancelEditFamily() {
   editingFamilyId = null;
   renderFamilyForm();
+  updateDraftNotice();
   showMessage("家族編集をキャンセルしました", "success");
 }
 
@@ -1782,8 +1950,12 @@ function handleDeleteFamily(familyId) {
     return;
   }
 
-  if (relatedEvents.length > 0) {
-    showMessage("この家族を対象にしたイベントがあります。先にイベントの対象者を変更または削除してください。", "error");
+  const links = [];
+  if (relatedEvents.length) links.push("イベント（" + relatedEvents.map(item => item.name).join("、") + "）");
+  if (lifePlanData.nisaManagement.members.some(member => member.familyMemberId === familyId)) links.push("NISA対象者");
+  if (lifePlanData.dollarInsurance.targetFamilyMemberId === familyId) links.push("ドル建終身保険対象者");
+  if (links.length) {
+    showMessage("削除できません。先に関連先を変更してください：" + links.join("、"), "error");
     return;
   }
 
@@ -1794,20 +1966,9 @@ function handleDeleteFamily(familyId) {
     return;
   }
 
-  lifePlanData.family = family.filter(function (member) {
-    return member.id !== familyId;
-  });
-
-  if (editingFamilyId === familyId) {
-    editingFamilyId = null;
-  }
-
-  const saved = saveData();
-  renderAll();
-
-  if (saved) {
-    showMessage("家族を削除しました", "success");
-  }
+  saveChange("家族の削除前", "家族を削除しました", data => {
+    data.family = data.family.filter(member => member.id !== familyId);
+  }, { formId: editingFamilyId === familyId ? "family-form" : "" });
 }
 
 // イベント一覧をカード形式で表示します。
@@ -1852,6 +2013,11 @@ function renderEventList() {
         )} / 対象者: ${targetName}`
       )
     );
+    if (event.scheduledMonth || event.paid) {
+      card.appendChild(createTextElement("p", "list-meta",
+        (event.scheduledMonth ? event.scheduledMonth + "月" + (event.scheduledDay ? event.scheduledDay + "日" : "") : "") +
+        (event.paid ? " 支払済み" : "")));
+    }
     card.appendChild(createTextElement("p", "list-memo", `メモ: ${event.memo || "-"}`));
 
     buttonRow.className = "button-row event-action-row";
@@ -1910,20 +2076,9 @@ function handleDeleteEvent(eventId) {
     return;
   }
 
-  lifePlanData.events = events.filter(function (event) {
-    return event.id !== eventId;
-  });
-
-  if (editingEventId === eventId) {
-    editingEventId = null;
-  }
-
-  const saved = saveData();
-  renderAll();
-
-  if (saved) {
-    showMessage("イベントを削除しました", "success");
-  }
+  saveChange("イベントの削除前", "イベントを削除しました", data => {
+    data.events = data.events.filter(item => item.id !== eventId);
+  }, { formId: editingEventId === eventId ? "event-form" : "" });
 }
 
 // イベント一覧の表示順を上下に入れ替えます。
@@ -1939,16 +2094,10 @@ function moveEvent(eventId, direction) {
     return;
   }
 
-  const currentEvent = events[currentIndex];
-  events[currentIndex] = events[nextIndex];
-  events[nextIndex] = currentEvent;
-
-  const saved = saveData();
-  renderAll();
-
-  if (saved) {
-    showMessage("イベントの順番を変更しました", "success");
-  }
+  saveChange("イベントの並べ替え前", "イベントの順番を変更しました", data => {
+    const list = data.events;
+    [list[currentIndex], list[nextIndex]] = [list[nextIndex], list[currentIndex]];
+  });
 }
 
 // イベントの編集モードを開始します。
@@ -1963,9 +2112,11 @@ function startEditEvent(eventId) {
     return;
   }
 
+  if (!confirmEditSwitch("event-form")) return;
   editingEventId = eventId;
   openFormPanel("eventForm");
   renderEventForm();
+  updateDraftNotice();
 
   const formArea = getElement("event-form-area");
 
@@ -1983,6 +2134,7 @@ function startEditEvent(eventId) {
 function cancelEditEvent() {
   editingEventId = null;
   renderEventForm();
+  updateDraftNotice();
   showMessage("イベント編集をキャンセルしました", "success");
 }
 
@@ -2021,6 +2173,7 @@ function getTableColumnConfig() {
     { key: "annualBalance", label: "年間収支" },
     { key: "yearEndAssets", label: "年末資産" },
     { key: "mortgage", label: "住宅ローン" },
+    { key: "loanPayments", label: "通常返済・元金・繰上返済" },
     { key: "netAssets", label: "純資産" },
     { key: "dollarInsurance", label: "ドル建終身保険" }
   ];
@@ -2114,6 +2267,9 @@ function setNumberFieldLimits(field, min, max) {
 // 現在資産などの基準年に関する説明文を作ります。
 function getBaseYearDescription(settings) {
   const baseYear = toNumber(settings && settings.baseYear);
+  if (settings.baseDate) {
+    return settings.baseDate + " 終了時点の残高です。基準年の変更は資産の基準日から行います。";
+  }
   return `現在資産・収入・支出は ${baseYear}年時点の入力値です。年次更新時は、計算開始年・基準年と入力値を同じ時点に更新してください。`;
 }
 
@@ -2139,6 +2295,7 @@ function renderCalculationSettingsForm() {
   setNumberFieldLimits(startYearField, 1900, 2200);
   setNumberFieldLimits(endYearField, 1900, 2200);
   setNumberFieldLimits(baseYearField, 1900, 2200);
+  baseYearField.querySelector("input").readOnly = Boolean(settings.baseDate);
 
   form.id = "calculation-settings-form";
   form.addEventListener("submit", handleCalculationSettingsSubmit);
@@ -2163,8 +2320,8 @@ function renderCalculationSettingsForm() {
 
 // 計算設定の入力値をチェックします。
 function validateCalculationSettings(startYear, endYear, baseYear) {
-  if (startYear < 1900 || startYear > 2200) {
-    return "計算開始年は1900年以上、2200以下で入力してください";
+  if (![startYear, endYear, baseYear].every(year => Number.isInteger(year) && year >= 1900 && year <= 2200)) {
+    return "各年は1900年から2200年までの整数で入力してください";
   }
 
   if (endYear < startYear) {
@@ -2173,10 +2330,6 @@ function validateCalculationSettings(startYear, endYear, baseYear) {
 
   if (endYear - startYear + 1 > 80) {
     return "計算期間は最大80年程度までにしてください";
-  }
-
-  if (baseYear < 1900 || baseYear > 2200) {
-    return "現在資産の基準年は1900年以上、2200以下で入力してください";
   }
 
   if (baseYear > startYear) {
@@ -2190,13 +2343,9 @@ function validateCalculationSettings(startYear, endYear, baseYear) {
 function handleCalculationSettingsSubmit(event) {
   event.preventDefault();
 
-  if (!lifePlanData) {
-    lifePlanData = getInitialDataCopy();
-  }
-
-  const startYear = Math.trunc(getInputNumber("settings-start-year"));
-  const endYear = Math.trunc(getInputNumber("settings-end-year"));
-  const baseYear = Math.trunc(getInputNumber("settings-base-year"));
+  const startYear = getInputNumber("settings-start-year");
+  const endYear = getInputNumber("settings-end-year");
+  const baseYear = getInputNumber("settings-base-year");
   const memo = getInputValue("settings-memo");
   const validationMessage = validateCalculationSettings(startYear, endYear, baseYear);
 
@@ -2205,19 +2354,9 @@ function handleCalculationSettingsSubmit(event) {
     return;
   }
 
-  lifePlanData.settings = Object.assign({}, lifePlanData.settings || {}, {
-    startYear: startYear,
-    endYear: endYear,
-    baseYear: baseYear,
-    memo: memo
-  });
-
-  const saved = saveData();
-  renderAll();
-
-  if (saved) {
-    showMessage("計算設定を保存しました", "success");
-  }
+  saveChange("計算設定の変更前", "計算設定を保存しました", data => {
+    Object.assign(data.settings, { startYear, endYear, baseYear, memo });
+  }, { formId: "calculation-settings-form" });
 }
 
 // ライフプラン表の表示列設定を表示します。
@@ -2258,7 +2397,7 @@ function renderTableDisplaySettings() {
     if (input) {
       input.addEventListener("change", function () {
         setTableColumnVisibility(config.key, input.checked);
-        renderAll();
+        renderLifePlanTable();
       });
     }
 
@@ -2268,7 +2407,7 @@ function renderTableDisplaySettings() {
   if (compactInput) {
     compactInput.addEventListener("change", function () {
       setCompactLifePlanTable(compactInput.checked);
-      renderAll();
+      renderLifePlanTable();
     });
   }
 
@@ -2277,6 +2416,12 @@ function renderTableDisplaySettings() {
   disclosure.appendChild(disclosureSummary);
   disclosure.appendChild(card);
   settingsArea.appendChild(disclosure);
+  const { baseDate } = lifePlanData.settings;
+  if (baseDate) {
+    const remaining = remainingCashFlow(lifePlanData);
+    settingsArea.append(createTextElement("p", "list-meta", baseDate + " 終了時点からの予測。年内の収支" +
+      (remaining.approximate ? "（概算を含む）" : "") + "は翌日以降のみ。"));
+  }
   settingsArea.appendChild(createTextElement(
     "p",
     "table-scroll-hint",
@@ -2296,19 +2441,11 @@ function renderFinanceSummaries() {
     return;
   }
 
-  const assets = lifePlanData.assets || {};
   const income = lifePlanData.income || {};
-  const cashTotal = calculateCashTotal(lifePlanData);
-  const investmentTotal = calculateInvestmentTotal(lifePlanData);
-  const monthlyExpenseTotal = calculateMonthlyExpenseTotal(lifePlanData);
+  const monthlyExpenseTotal = monthlyBudget(lifePlanData);
+  const auto = lifePlanData.mortgage.expenseMode === "auto";
   const annualExpenseTotal = calculateAnnualExpenseItemTotal(lifePlanData);
-
-  renderSummaryCard("asset-summary", "資産サマリー", [
-    { label: "総資産", value: formatYen(calculateTotalAssets(lifePlanData)), emphasis: true },
-    { label: "純資産", value: formatYen(calculateNetAssets(lifePlanData)), emphasis: true },
-    { label: "現金・投資", value: formatYen(cashTotal + investmentTotal) },
-    { label: "負債", value: formatYen(assets.liabilities) }
-  ]);
+  renderAssetComposition(lifePlanData);
 
   renderSummaryCard("income-summary", "年間収入", [
     {
@@ -2321,8 +2458,8 @@ function renderFinanceSummaries() {
   ]);
 
   renderSummaryCard("expense-summary", "通常支出", [
-    { label: "年間合計", value: formatYen(calculateAnnualRegularExpenses(lifePlanData)), emphasis: true },
-    { label: "毎月合計", value: formatYen(monthlyExpenseTotal) },
+    { label: lifePlanData.settings.baseDate ? "基準年の残額" : "年間合計", value: formatYen(calculateAnnualRegularExpenses(lifePlanData)), emphasis: true },
+    { label: auto ? "毎月（返済別）" : "毎月合計", value: formatYen(monthlyExpenseTotal) },
     { label: "毎年合計", value: formatYen(annualExpenseTotal) }
   ]);
 }
@@ -2423,14 +2560,11 @@ function appendFinanceItemEditorRow(list, item, prefix) {
   deleteButton.className = "danger-button finance-item-delete-button";
   deleteButton.textContent = "削除";
   deleteButton.addEventListener("click", function () {
+    const form = list.closest("form");
     row.remove();
-    updateFinanceItemTotals();
+    markDraft(form);
   });
   row.appendChild(deleteButton);
-
-  Array.prototype.slice.call(row.querySelectorAll("input")).forEach(function (input) {
-    input.addEventListener("input", updateFinanceItemTotals);
-  });
 
   list.appendChild(row);
 }
@@ -2462,7 +2596,7 @@ function appendFinanceItemEditorSection(form, options) {
   addButton.title = options.addButtonText || "項目を追加";
   addButton.addEventListener("click", function () {
     appendFinanceItemEditorRow(list, createFinanceItem(createId(options.itemPrefix), "", 0, ""), options.itemPrefix);
-    updateFinanceItemTotals();
+    markDraft(form);
   });
   header.appendChild(addButton);
 
@@ -2519,7 +2653,9 @@ function collectFinanceItems(listId, prefix) {
 function updateFinanceItemTotals() {
   const cashTotal = sumFinanceItems(collectFinanceItems("finance-cash-accounts-list", "cash"));
   const investmentTotal = sumFinanceItems(collectFinanceItems("finance-investment-items-list", "investment"));
-  const monthlyTotal = sumFinanceItems(collectFinanceItems("finance-monthly-items-list", "monthly"));
+  const monthlyRows = collectFinanceItems("finance-monthly-items-list", "monthly");
+  const linkedId = refreshProjectionInputs(monthlyRows);
+  const monthlyTotal = sumFinanceItems(monthlyRows.filter(item => item.id !== linkedId));
   const annualTotal = sumFinanceItems(collectFinanceItems("finance-annual-items-list", "annual"));
   const cashElement = getElement("finance-cash-accounts-total");
   const investmentElement = getElement("finance-investment-items-total");
@@ -2536,7 +2672,7 @@ function updateFinanceItemTotals() {
   }
 
   if (monthlyElement) {
-    monthlyElement.textContent = `毎月支出合計: ${formatYen(monthlyTotal)}`;
+    monthlyElement.textContent = (getInputValue("loan-expense-mode") === "auto" ? "毎月支出（連動返済別）: " : "毎月支出合計: ") + formatYen(monthlyTotal);
   }
 
   if (monthlyAnnualizedElement) {
@@ -2545,6 +2681,11 @@ function updateFinanceItemTotals() {
 
   if (annualElement) {
     annualElement.textContent = `毎年支出合計: ${formatYen(annualTotal)}`;
+  }
+  updateFinanceHeadings(cashTotal, investmentTotal, monthlyTotal, annualTotal);
+  for (const id of ["history-cash", "history-investment"]) {
+    const total = getElement(id + "-total");
+    if (total) total.textContent = formatYen(sumFinanceItems(collectFinanceItems(id, "history")));
   }
 }
 
@@ -2570,9 +2711,10 @@ function getInputValue(id) {
   return String(input.value || "").trim();
 }
 
-// 新しいデータ用のIDを作ります。
+// 同じミリ秒に追加した内訳にも別々のIDを付けます。
+let localIdSequence = 0;
 function createId(prefix) {
-  return `${prefix}_${Date.now()}`;
+  return prefix + "_" + Date.now() + "_" + (++localIdSequence);
 }
 
 // テキスト入力欄を作ります。
@@ -2775,50 +2917,17 @@ function handleFamilyFormSubmit(event) {
     return;
   }
 
-  if (!lifePlanData.family || !Array.isArray(lifePlanData.family)) {
-    lifePlanData.family = [];
-  }
-
-  if (editingFamilyId) {
-    const targetFamily = lifePlanData.family.find(function (member) {
-      return member.id === editingFamilyId;
-    });
-
-    if (!targetFamily) {
-      showMessage("更新する家族が見つかりません", "error");
-      return;
+  const message = editingFamilyId ? "家族情報を更新しました" : "家族を追加しました";
+  saveChange("家族の変更前", message, data => {
+    const fields = { name, birthDate, relationship, memo };
+    if (editingFamilyId) {
+      const person = data.family.find(member => member.id === editingFamilyId);
+      requireValid(person, "更新する家族が見つかりません");
+      Object.assign(person, fields);
+    } else {
+      data.family.push({ id: createId("family"), ...fields });
     }
-
-    targetFamily.name = name;
-    targetFamily.birthDate = birthDate;
-    targetFamily.relationship = relationship;
-    targetFamily.memo = memo;
-
-    const saved = saveData();
-    editingFamilyId = null;
-    renderAll();
-
-    if (saved) {
-      showMessage("家族情報を更新しました", "success");
-    }
-
-    return;
-  }
-
-  lifePlanData.family.push({
-    id: createId("family"),
-    name: name,
-    birthDate: birthDate,
-    relationship: relationship,
-    memo: memo
-  });
-
-  const saved = saveData();
-  renderAll();
-
-  if (saved) {
-    showMessage("家族を追加しました", "success");
-  }
+  }, { formId: "family-form" });
 }
 
 // イベント追加フォームを表示します。
@@ -2867,6 +2976,9 @@ function renderEventForm() {
       };
     })
   );
+  grid.appendChild(createEventNumberField("event-month", "予定月（任意）", false, "1〜12", editingEvent?.scheduledMonth));
+  grid.appendChild(createEventNumberField("event-day", "予定日（任意）", false, "月のみなら月末", editingEvent?.scheduledDay));
+  grid.appendChild(createCheckboxField("event-paid", "支払済み（予測に含めない）", Boolean(editingEvent?.paid)));
 
   form.id = "event-form";
   form.addEventListener("submit", handleEventFormSubmit);
@@ -2950,52 +3062,24 @@ function handleEventFormSubmit(event) {
     targetFamilyId: targetFamilyId,
     scheduledYear: hasScheduledYear ? getInputNumber("event-scheduled-year") : null,
     targetAge: targetFamilyId && hasTargetAge ? getInputNumber("event-target-age") : null,
+    scheduledMonth: optionalAmount("event-month"),
+    scheduledDay: optionalAmount("event-day"),
+    paid: getElement("event-paid").checked,
     amount: amount,
     category: category,
     memo: memo
   };
 
-  if (!lifePlanData.events || !Array.isArray(lifePlanData.events)) {
-    lifePlanData.events = [];
-  }
-
-  if (editingEventId) {
-    const targetEvent = lifePlanData.events.find(function (lifeEvent) {
-      return lifeEvent.id === editingEventId;
-    });
-
-    if (!targetEvent) {
-      showMessage("更新するイベントが見つかりません", "error");
-      return;
+  const message = editingEventId ? "イベントを更新しました" : "イベントを追加しました";
+  saveChange("イベントの変更前", message, data => {
+    if (editingEventId) {
+      const item = data.events.find(entry => entry.id === editingEventId);
+      requireValid(item, "更新するイベントが見つかりません");
+      Object.assign(item, eventValues);
+    } else {
+      data.events.push(eventValues);
     }
-
-    targetEvent.name = eventValues.name;
-    targetEvent.targetFamilyId = eventValues.targetFamilyId;
-    targetEvent.scheduledYear = eventValues.scheduledYear;
-    targetEvent.targetAge = eventValues.targetAge;
-    targetEvent.amount = eventValues.amount;
-    targetEvent.category = eventValues.category;
-    targetEvent.memo = eventValues.memo;
-
-    const saved = saveData();
-    editingEventId = null;
-    renderAll();
-
-    if (saved) {
-      showMessage("イベントを更新しました", "success");
-    }
-
-    return;
-  }
-
-  lifePlanData.events.push(eventValues);
-
-  const saved = saveData();
-  renderAll();
-
-  if (saved) {
-    showMessage("イベントを追加しました", "success");
-  }
+  }, { formId: "event-form" });
 }
 
 // 資産・収入・支出の編集フォームを表示します。
@@ -3018,8 +3102,14 @@ function renderFinanceForm() {
   const panel = createFormPanel(formArea, "financeForm");
 
   form.id = "finance-form";
-  form.addEventListener("submit", handleFinanceFormSubmit);
-  form.appendChild(createTextElement("p", "list-memo finance-base-year-note", getBaseYearDescription(lifePlanData.settings || {})));
+  form.addEventListener("submit", event => {
+    handleFinanceFormSubmit(event);
+    // 保存失敗時には未確定のフォームが残る。理由もそのフォームに残す。
+    if (getElement("finance-form") === form) {
+      getElement("finance-error").textContent = getElement("app-message").textContent;
+    }
+  });
+  appendBaseDateEditor(form);
 
   appendFinanceItemEditorSection(form, {
     title: "現金預金",
@@ -3051,10 +3141,22 @@ function renderFinanceForm() {
         value: assets.insurance
       },
       { id: "finance-assets-other-assets", label: "その他資産", value: assets.otherAssets },
-      { id: "finance-assets-liabilities", label: "負債", value: assets.liabilities }
+      { id: "finance-other-liabilities", label: "その他負債（住宅ローンを除く）", value: assets.otherLiabilities, min: "0" }
     ],
-    "保険解約返戻金は参考情報として保存し、総資産・純資産・年末資産見込みには含めません。"
+    "その他負債の残高は将来も固定です。保険解約返戻金は総資産に含めません。"
   );
+  const debtCard = form.lastElementChild;
+  const otherDebt = debtCard.querySelector("#finance-other-liabilities");
+  if (!hasValue(assets.otherLiabilities)) {
+    otherDebt.value = "";
+    otherDebt.placeholder = "なしの場合は0";
+    debtCard.appendChild(createTextElement("p", "debt-notice",
+      "旧負債 " + formatYen(assets.liabilities) + " ／ 住宅ローン " + formatYen(mortgage.currentBalance) +
+      "。内訳確定までは、現在は旧負債、将来は住宅ローンのみを控除します。住宅ローン残高も確認してください。"));
+    debtCard.appendChild(createCheckboxField("confirm-debt-split", "住宅ローンとその他負債の内訳を確定する", false));
+  } else {
+    otherDebt.required = true;
+  }
 
   appendFinanceFormGroup(form, "収入", [
     { id: "finance-income-salary", label: "手取り年収", value: income.salary },
@@ -3071,7 +3173,7 @@ function renderFinanceForm() {
     itemPrefix: "monthly",
     addButtonText: "毎月支出を追加",
     items: expenses.monthlyItems,
-    note: "通常支出＝月合計×12＋毎年支出。住宅ローン返済額は残高推移と別管理です。"
+    note: "自動連動では、下の住宅ローン設定で選んだ項目を返済予定額に置き換えます。入力額は保持します。"
   });
 
   appendFinanceItemEditorSection(form, {
@@ -3101,12 +3203,14 @@ function renderFinanceForm() {
     ],
     "住宅ローン残高は金利・毎月返済額から概算計算しています。金融機関の返済予定表とは一致しない場合があります。"
   );
+  appendLoanEditor(form, mortgage);
 
   buttonRow.className = "button-row";
   submitButton.type = "submit";
   submitButton.className = "primary-button";
-  submitButton.textContent = "資産・収入・支出を保存";
+  submitButton.textContent = "保存";
   buttonRow.appendChild(submitButton);
+  groupFinanceInputs(form, buttonRow);
   form.appendChild(buttonRow);
   panel.appendChild(form);
   updateFinanceItemTotals();
@@ -3116,53 +3220,56 @@ function renderFinanceForm() {
 // フォーム送信時に入力値をデータへ反映します。
 function handleFinanceFormSubmit(event) {
   event.preventDefault();
-
-  if (!lifePlanData) {
-    lifePlanData = getInitialDataCopy();
+  if (!getInputValue("mortgage-current-balance")) {
+    showMessage("住宅ローン現在残高を入力してください。ない場合は0円です。", "error");
+    return;
   }
-
-  const cashAccounts = collectFinanceItems("finance-cash-accounts-list", "cash");
-  const investmentItems = collectFinanceItems("finance-investment-items-list", "investment");
-  const monthlyItems = collectFinanceItems("finance-monthly-items-list", "monthly");
-  const annualItems = collectFinanceItems("finance-annual-items-list", "annual");
-
-  lifePlanData.assets = Object.assign({}, lifePlanData.assets || {}, {
-    cashAccounts: cashAccounts,
-    investmentItems: investmentItems,
-    insurance: getInputNumber("finance-assets-insurance"),
-    otherAssets: getInputNumber("finance-assets-other-assets"),
-    liabilities: getInputNumber("finance-assets-liabilities")
-  });
-
-  lifePlanData.income = {
-    salary: getInputNumber("finance-income-salary"),
-    bonus: getInputNumber("finance-income-bonus"),
-    allowance: getInputNumber("finance-income-allowance"),
-    otherIncome: getInputNumber("finance-income-other-income"),
-    yearlyChanges: Array.isArray(lifePlanData.income && lifePlanData.income.yearlyChanges)
-      ? lifePlanData.income.yearlyChanges
-      : []
-  };
-
-  lifePlanData.expenses = Object.assign({}, lifePlanData.expenses || {}, {
-    monthlyItems: monthlyItems,
-    annualItems: annualItems
-  });
-
-  lifePlanData.mortgage = {
-    currentBalance: getInputNumber("mortgage-current-balance"),
-    annualInterestRate: getInputNumber("mortgage-annual-interest-rate"),
-    monthlyPayment: getInputNumber("mortgage-monthly-payment")
-  };
-  lifePlanData.assets.liabilities = lifePlanData.mortgage.currentBalance;
-  syncLegacyFinanceFields(lifePlanData);
-
-  const saved = saveData();
-  renderAll();
-
-  if (saved) {
-    showMessage("資産・収入・支出を更新しました", "success");
+  const otherDebtText = getInputValue("finance-other-liabilities");
+  const confirmation = getElement("confirm-debt-split");
+  const mortgageBalance = getInputNumber("mortgage-current-balance");
+  if (confirmation && !confirmation.checked &&
+      (otherDebtText || mortgageBalance !== lifePlanData.mortgage.currentBalance)) {
+    showMessage("負債を変更するには、その他負債の金額を入力し、内訳の確定にチェックしてください。", "error");
+    return;
   }
+  if ((!confirmation || confirmation.checked) && !otherDebtText) {
+    showMessage("その他負債を入力してください。ない場合は0円です。", "error");
+    return;
+  }
+  saveChange("資産・収入・支出の変更前", "資産・収入・支出を更新しました", data => {
+    if (!confirmation || confirmation.checked) data.assets.otherLiabilities = Number(otherDebtText);
+    const cashAccounts = collectFinanceItems("finance-cash-accounts-list", "cash");
+    const investmentItems = collectFinanceItems("finance-investment-items-list", "investment");
+    const monthlyItems = collectFinanceItems("finance-monthly-items-list", "monthly");
+    const annualItems = collectFinanceItems("finance-annual-items-list", "annual");
+
+    data.assets = Object.assign({}, data.assets || {}, {
+      cashAccounts: cashAccounts,
+      investmentItems: investmentItems,
+      insurance: getInputNumber("finance-assets-insurance"),
+      otherAssets: getInputNumber("finance-assets-other-assets")
+    });
+
+    Object.assign(data.income, {
+      salary: getInputNumber("finance-income-salary"),
+      bonus: getInputNumber("finance-income-bonus"),
+      allowance: getInputNumber("finance-income-allowance"),
+      otherIncome: getInputNumber("finance-income-other-income")
+    });
+
+    data.expenses = Object.assign({}, data.expenses || {}, {
+      monthlyItems: monthlyItems,
+      annualItems: annualItems
+    });
+
+    Object.assign(data.mortgage, {
+      currentBalance: mortgageBalance,
+      annualInterestRate: getInputNumber("mortgage-annual-interest-rate"),
+      monthlyPayment: getInputNumber("mortgage-monthly-payment")
+    });
+    if (hasValue(data.assets.otherLiabilities)) data.assets.liabilities = calculateLiabilities(data);
+    saveProjectionInputs(data);
+  }, { formId: "finance-form" });
 }
 
 // NISA枠管理セクションを資産設定とドル建終身保険の間に用意します。
@@ -3188,11 +3295,11 @@ function ensureNisaSection() {
 
   const dollarInsuranceSection = getElement("dollar-insurance-section");
   const chartSection = getElement("asset-chart-section");
-  const financeSection = getElement("finance-section");
+  const historySection = getElement("history-section");
   const main = document.querySelector ? document.querySelector("main") : document.body;
 
-  if (financeSection && financeSection.parentNode) {
-    financeSection.parentNode.insertBefore(section, financeSection.nextSibling);
+  if (historySection && historySection.parentNode) {
+    historySection.parentNode.insertBefore(section, historySection.nextSibling);
   } else if (dollarInsuranceSection && dollarInsuranceSection.parentNode) {
     dollarInsuranceSection.parentNode.insertBefore(section, dollarInsuranceSection);
   } else if (chartSection && chartSection.parentNode) {
@@ -3272,7 +3379,7 @@ function renderNisaRulesNotice(container) {
   ];
 
   notice.className = "nisa-rules-note nisa-rules-disclosure";
-  notice.open = !(typeof window.matchMedia === "function" && window.matchMedia("(max-width: 700px)").matches);
+  notice.open = false;
   summary.textContent = "制度と入力の注意";
   notice.appendChild(summary);
   notes.forEach(function (note) {
@@ -3320,6 +3427,7 @@ function renderNisaMemberSelector(container, member, memberIndex) {
   );
   const saveButton = document.createElement("button");
 
+  row.id = "nisa-selector-" + member.id;
   row.className = "nisa-member-selector";
   saveButton.type = "button";
   saveButton.className = "secondary-button small-button";
@@ -3358,13 +3466,9 @@ function handleNisaMemberSelection(memberId) {
     return;
   }
 
-  member.familyMemberId = selectedFamilyMemberId;
-  const saved = saveData();
-  renderAll();
-
-  if (saved) {
-    showMessage("NISA管理対象者を更新しました", "success");
-  }
+  saveChange("NISA対象者の変更前", "NISA管理対象者を更新しました", data => {
+    data.nisaManagement.members.find(item => item.id === memberId).familyMemberId = selectedFamilyMemberId;
+  }, { formId: "nisa-selector-" + memberId });
 }
 
 // 1人分の最新NISAサマリーを表示します。
@@ -3374,22 +3478,18 @@ function renderNisaMemberSummary(container, member) {
   const heading = createTextElement(
     "h4",
     "nisa-summary-heading",
-    `${summaryRow.year}年の枠状況`
+    `${summaryRow.year}年の年間残り枠`
   );
 
   summary.className = "nisa-summary";
-  summary.appendChild(heading);
-
+  summary.append(heading, createTextElement("strong", "nisa-remaining", formatYen(summaryRow.annualTotalRemaining)),
+    createTextElement("span", "list-meta", "買付合計 " + formatYen(summaryRow.purchaseTotal)),
+    nisaProgress("つみたて", summaryRow.tsumitatePurchaseAmount, summaryRow.annualTsumitateRemaining, NISA_RULES.annualTsumitateLimit),
+    nisaProgress("成長投資", summaryRow.growthPurchaseAmount, summaryRow.annualGrowthRemaining, NISA_RULES.annualGrowthLimit));
   const summaryGrid = document.createElement("div");
   summaryGrid.className = "nisa-summary-grid";
-
-  appendNisaSummaryItem(
-    summaryGrid,
-    "当年の年間枠",
-    `買付 ${formatYen(summaryRow.purchaseTotal)} / 残り ${formatYen(summaryRow.annualTotalRemaining)}`,
-    `つみたて ${formatYen(summaryRow.tsumitatePurchaseAmount)}（残り ${formatYen(summaryRow.annualTsumitateRemaining)}）・成長 ${formatYen(summaryRow.growthPurchaseAmount)}（残り ${formatYen(summaryRow.annualGrowthRemaining)}）`,
-    "nisa-summary-annual"
-  );
+  appendNisaSummaryItem(summaryGrid, "年初の生涯枠残り", formatYen(summaryRow.lifetimeTotalRemainingAtStart),
+    "うち成長 " + formatYen(summaryRow.lifetimeGrowthRemainingAtStart), "nisa-summary-start");
   appendNisaSummaryItem(
     summaryGrid,
     "年末の保有簿価",
@@ -3399,19 +3499,20 @@ function renderNisaMemberSummary(container, member) {
   );
   appendNisaSummaryItem(
     summaryGrid,
-    "売却と翌年復活",
+    "翌年復活予定額",
     formatYen(summaryRow.nextYearRestorationAmount),
-    `当年売却簿価 ${formatYen(summaryRow.soldBookValueTotal)} / 翌年復活予定`,
+    "当年売却簿価（年間枠は戻りません）",
     "nisa-summary-restoration"
   );
   appendNisaSummaryItem(
     summaryGrid,
-    "翌年利用できる生涯枠",
+    "翌年初の生涯枠残り",
     formatYen(summaryRow.nextYearLifetimeTotalRemaining),
     `うち成長投資枠 ${formatYen(summaryRow.nextYearLifetimeGrowthRemaining)}`,
     "nisa-summary-lifetime"
   );
 
+  renderNisaRecordForm(summary, member);
   summary.appendChild(summaryGrid);
   container.appendChild(summary);
 }
@@ -3460,6 +3561,7 @@ function renderNisaRecordForm(container, member) {
   disclosure.className = "nisa-record-form-disclosure";
   disclosure.open = Boolean(editingRecord);
   disclosureSummary.textContent = editingRecord ? "年次記録を編集中" : "年次記録を追加";
+  form.id = "nisa-form-" + member.id;
   form.className = "nisa-record-form";
   form.dataset.memberId = member.id;
   form.addEventListener("submit", function (event) {
@@ -3478,12 +3580,11 @@ function renderNisaRecordForm(container, member) {
     grid.appendChild(field);
   });
 
-  const yearInput = getElement(`${fieldPrefix}-year`) || grid.querySelector(`#${fieldPrefix}-year`);
-  if (yearInput) {
-    yearInput.required = true;
-  }
-
-  form.appendChild(grid);
+  const yearInput = grid.querySelector("input");
+  yearInput.required = true;
+  form.append(createTextElement("strong", "nisa-editor-name", ""), grid);
+  yearInput.addEventListener("input", () => updateNisaEditorTitle(form));
+  updateNisaEditorTitle(form);
   form.appendChild(createTextElement(
     "p",
     "list-memo nisa-sold-note",
@@ -3540,30 +3641,20 @@ function handleNisaRecordSubmit(event, memberId) {
   }
 
   const recordValues = getNisaRecordInput(memberId, editingRecordId);
-  const candidateRecords = member.records
-    .filter(function (record) {
-      return record.id !== editingRecordId;
-    })
-    .concat(recordValues);
-  const validation = validateNisaMemberRecords(candidateRecords, NISA_RULES);
+  saveNisaRecords(memberId, member.records.filter(item => item.id !== editingRecordId).concat(recordValues),
+    editingRecordId ? "NISA年次記録を更新しました" : "NISA年次記録を追加しました", true);
+}
 
+// 削除でも後続年を含めて再検証し、売却超過や負の残高を保存しません。
+function saveNisaRecords(memberId, records, message, closeForm) {
+  const validation = validateNisaMemberRecords(records);
   if (!validation.isValid) {
     showMessage(validation.message, "error");
     return;
   }
-
-  member.records = normalizeNisaRecords(candidateRecords, 0);
-  delete editingNisaRecordIds[memberId];
-
-  const saved = saveData();
-  renderAll();
-
-  if (saved) {
-    showMessage(
-      editingRecordId ? "NISA年次記録を更新しました" : "NISA年次記録を追加しました",
-      "success"
-    );
-  }
+  saveChange("NISA年次記録の変更前", message, data => {
+    data.nisaManagement.members.find(item => item.id === memberId).records = records;
+  }, closeForm ? { nisaMemberId: memberId, formId: "nisa-form-" + memberId } : {});
 }
 
 // NISA年次記録の編集を開始します。
@@ -3578,10 +3669,11 @@ function startEditNisaRecord(memberId, recordId) {
     return;
   }
 
+  if (!confirmEditSwitch("nisa-form-" + memberId)) return;
   editingNisaRecordIds[memberId] = recordId;
-  renderNisaSection();
+  refreshNisaForms("nisa-form-" + memberId);
 
-  const form = getElement(`nisa-member-card-${memberId}`);
+  const form = getElement(`nisa-form-${memberId}`);
   if (form && typeof form.scrollIntoView === "function") {
     form.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -3592,7 +3684,7 @@ function startEditNisaRecord(memberId, recordId) {
 // NISA年次記録の編集をキャンセルします。
 function cancelEditNisaRecord(memberId) {
   delete editingNisaRecordIds[memberId];
-  renderNisaSection();
+  refreshNisaForms("nisa-form-" + memberId);
   showMessage("NISA年次記録の編集をキャンセルしました", "success");
 }
 
@@ -3616,20 +3708,8 @@ function handleDeleteNisaRecord(memberId, recordId) {
     return;
   }
 
-  member.records = member.records.filter(function (candidate) {
-    return candidate.id !== recordId;
-  });
-
-  if (editingNisaRecordIds[memberId] === recordId) {
-    delete editingNisaRecordIds[memberId];
-  }
-
-  const saved = saveData();
-  renderAll();
-
-  if (saved) {
-    showMessage("NISA年次記録を削除しました", "success");
-  }
+  saveNisaRecords(memberId, member.records.filter(item => item.id !== recordId),
+    "NISA年次記録を削除しました", editingNisaRecordIds[memberId] === recordId);
 }
 
 // 1人分のNISA年次一覧を表示します。
@@ -3664,10 +3744,12 @@ function renderNisaRecords(container, member) {
       "list-meta",
       "年次記録はまだありません。2024年以降の記録を追加してください。"
     ));
-    renderNisaRecordForm(container, member);
     return;
   }
 
+  const years = createTextElement("div", "nisa-years", "");
+  const detail = planDetails("年次記録の詳細表");
+  detail.open = window.matchMedia("(min-width: 1000px)").matches;
   scroll.className = "table-scroll nisa-table-scroll";
   table.className = "nisa-record-table";
 
@@ -3677,6 +3759,7 @@ function renderNisaRecords(container, member) {
   head.appendChild(headRow);
 
   schedule.forEach(function (row) {
+    addNisaRecordDetail(years, member, row);
     const tableRow = document.createElement("tr");
     const actionCell = document.createElement("td");
     const actionRow = document.createElement("div");
@@ -3720,8 +3803,8 @@ function renderNisaRecords(container, member) {
   table.appendChild(head);
   table.appendChild(body);
   scroll.appendChild(table);
-  container.appendChild(scroll);
-  renderNisaRecordForm(container, member);
+  detail.append(scroll);
+  container.append(years, detail);
 }
 
 // 本人・配偶者の2人分を分けてNISA枠管理画面へ表示します。
@@ -3733,9 +3816,7 @@ function renderNisaSection() {
     return;
   }
 
-  ensureNisaManagementShape(lifePlanData);
   clearElement(contentArea);
-  renderNisaRulesNotice(contentArea);
 
   const members = lifePlanData.nisaManagement.members;
   members.forEach(function (member, memberIndex) {
@@ -3743,17 +3824,21 @@ function renderNisaSection() {
     const title = createTextElement(
       "h3",
       "nisa-member-title",
-      `${memberIndex + 1}人目: ${getNisaMemberDisplayName(member)}`
+      getNisaMemberDisplayName(member)
     );
 
     card.id = `nisa-member-card-${member.id}`;
     card.className = "nisa-member-card";
     card.appendChild(title);
-    renderNisaMemberSelector(card, member, memberIndex);
     renderNisaMemberSummary(card, member);
     renderNisaRecords(card, member);
+    const target = planDetails("対象者の設定");
+    renderNisaMemberSelector(target, member, memberIndex);
+    card.append(target);
     contentArea.appendChild(card);
   });
+  setupNisaSwitch(contentArea, members);
+  renderNisaRulesNotice(contentArea);
 }
 
 // 既存の住宅ローン計算結果を、独立した推移ビューとして表示します。
@@ -3773,20 +3858,14 @@ function renderMortgageScheduleSection() {
 
   const firstResult = lifePlanResults[0];
   const finalResult = lifePlanResults[lifePlanResults.length - 1];
-  const payoffResult = lifePlanResults.find(function (result) {
-    return result.mortgageStartBalance > 0 && result.mortgageEndBalance <= 0;
-  });
+  const projection = projectMortgage(lifePlanData, { extend: true });
   const summary = document.createElement("div");
   const summaryItems = [
     { label: "表示開始年の残高", value: formatYen(firstResult.mortgageStartBalance) },
     { label: "最終年の残高", value: formatYen(finalResult.mortgageEndBalance) },
     {
       label: "完済予定",
-      value: firstResult.mortgageStartBalance <= 0
-        ? "完済済み"
-        : payoffResult
-          ? `${payoffResult.year}年`
-          : "表示期間外"
+      value: payoffLabel(projection)
     }
   ];
 
@@ -3799,6 +3878,7 @@ function renderMortgageScheduleSection() {
     summary.appendChild(summaryItem);
   });
   container.appendChild(summary);
+  appendLoanComparison(container, projection);
 
   const maximumBalance = Math.max.apply(
     null,
@@ -3911,7 +3991,7 @@ function getDollarInsuranceSummary(data) {
     finalCumulativePremiumJpy: finalRow ? toNumber(finalRow.cumulativePremiumUsd) * exchangeRate : 0,
     finalCashValueUsd: finalRow ? toNumber(finalRow.cashValueUsd) : 0,
     finalCashValueJpy: finalRow ? toNumber(finalRow.cashValueUsd) * exchangeRate : 0,
-    returnRate: currentRow ? toNumber(currentRow.returnRate) : finalRow ? toNumber(finalRow.returnRate) : 0
+    returnRate: currentRow ? getDollarInsuranceDisplayReturnRate(currentRow) : null
   };
 }
 
@@ -3951,7 +4031,7 @@ function renderDollarInsuranceSummary() {
     `最終年齢の払込累計額円換算（総資産外）: ${finalPremiumJpyText}`,
     `最終年齢の解約返戻金USD（参考）: ${summary.finalAge === null ? "該当なし" : `${summary.finalAge}歳 / ${finalUsdText}`}`,
     `最終年齢の解約返戻金円換算（総資産外）: ${finalJpyText}`,
-    `返戻率: ${formatPercent(summary.returnRate)}`
+    `返戻率: ${summary.currentRow ? formatDollarInsuranceReturnRate(summary.currentRow) : "該当なし"}`
   ].forEach(function (text) {
     card.appendChild(createTextElement("p", "list-meta", text));
   });
@@ -4026,6 +4106,14 @@ function renderDollarInsuranceForm() {
   scheduleTextarea.value = insurance.scheduleText || "";
   scheduleField.appendChild(scheduleLabel);
   scheduleField.appendChild(scheduleTextarea);
+  const preview = createTextElement("div", "insurance-preview", "");
+  preview.id = "insurance-preview";
+  preview.hidden = true;
+  scheduleTextarea.addEventListener("input", () => {
+    preview.hidden = true;
+    delete preview.dataset.reviewed;
+  });
+  scheduleField.appendChild(preview);
 
   buttonRow.className = "button-row";
   submitButton.type = "submit";
@@ -4040,7 +4128,7 @@ function renderDollarInsuranceForm() {
     createTextElement(
       "p",
       "list-memo",
-      "CSV風テキストはカンマ区切り・タブ区切りに対応します。この終身保険は総資産外の参考情報として扱い、総資産・純資産・年末資産見込みには自動反映しません。"
+      "8列のCSVまたはタブ区切りで入力してください。例：\"12,000\"。原文の変更時は保存前に解析結果を表示します。"
     )
   );
   form.appendChild(buttonRow);
@@ -4052,33 +4140,47 @@ function renderDollarInsuranceForm() {
 function handleDollarInsuranceFormSubmit(event) {
   event.preventDefault();
 
-  if (!lifePlanData) {
-    lifePlanData = getInitialDataCopy();
+  const policy = lifePlanData.dollarInsurance;
+  const scheduleText = getElement("dollar-insurance-schedule-text").value;
+  const changed = scheduleText !== policy.scheduleText.replace(/\r\n?/g, "\n");
+  let schedule = policy.schedule;
+  if (changed) {
+    try {
+      schedule = parseDollarInsuranceScheduleText(scheduleText);
+    } catch (error) {
+      showMessage(error.message, "error");
+      return;
+    }
+    const preview = getElement("insurance-preview");
+    if (preview.dataset.reviewed !== scheduleText) {
+      preview.replaceChildren();
+      preview.hidden = false;
+      preview.dataset.reviewed = scheduleText;
+      preview.appendChild(createTextElement("strong", "", schedule.length
+        ? "解析結果 " + schedule.length + "行（USD）。確認後、もう一度保存してください。"
+        : "推移データを全件削除します。削除する場合だけもう一度保存してください。"));
+      for (const row of schedule) {
+        preview.appendChild(createTextElement("p", "list-meta",
+          row.policyYear + "年度・" + row.age + "歳　払込 " + row.cumulativePremiumUsd +
+          " ／ 死亡 " + row.deathBenefitUsd + " ／ 返戻 " + row.cashValueUsd + " ／ " +
+          formatDollarInsuranceReturnRate(row) + (row.returnRate === null ? "（計算）" : "") +
+          " ／ 払済 " + row.reducedPaidUpInsuranceUsd + " ／ " + row.elapsedPeriod));
+      }
+      preview.scrollIntoView({ block: "nearest" });
+      showMessage("解析結果を確認してください。まだ保存されていません。", "success");
+      return;
+    }
   }
-
-  const policyName = getInputValue("dollar-insurance-policy-name") || "米国ドル建終身保険";
-  const targetFamilyMemberId = getInputValue("dollar-insurance-target-family");
-  const exchangeRate = getInputNumber("dollar-insurance-exchange-rate");
-  const memo = getInputValue("dollar-insurance-memo");
-  const scheduleText = getInputValue("dollar-insurance-schedule-text");
-  const schedule = parseDollarInsuranceScheduleText(scheduleText);
-
-  lifePlanData.dollarInsurance = {
-    enabled: true,
-    policyName: policyName,
-    targetFamilyMemberId: targetFamilyMemberId,
-    exchangeRate: exchangeRate,
-    memo: memo,
-    scheduleText: scheduleText,
-    schedule: schedule
-  };
-
-  const saved = saveData();
-  renderAll();
-
-  if (saved) {
-    showMessage(`ドル建終身保険を保存しました（${schedule.length}行）`, "success");
-  }
+  saveChange("ドル建終身保険の変更前", "ドル建終身保険を保存しました（" + schedule.length + "行）", data => {
+    Object.assign(data.dollarInsurance, {
+      policyName: getInputValue("dollar-insurance-policy-name") || "米国ドル建終身保険",
+      targetFamilyMemberId: getInputValue("dollar-insurance-target-family"),
+      exchangeRate: getInputNumber("dollar-insurance-exchange-rate"),
+      memo: getInputValue("dollar-insurance-memo"),
+      scheduleText: changed ? scheduleText : policy.scheduleText,
+      schedule
+    });
+  }, { formId: "dollar-insurance-form" });
 }
 
 // 解約返戻金推移で表示する返戻率を既存値から取得し、必要な場合だけ表示用に補完します。
@@ -4093,7 +4195,7 @@ function getDollarInsuranceDisplayReturnRate(row) {
     String(rawReturnRate).trim() !== "" &&
     Number.isFinite(storedReturnRate);
 
-  if (hasStoredReturnRate && (storedReturnRate !== 0 || cashValueUsd === 0)) {
+  if (hasStoredReturnRate) {
     return Math.max(0, storedReturnRate);
   }
 
@@ -4291,12 +4393,17 @@ function renderLifePlanTableHeader(table, family) {
   }
 
   if (isTableColumnVisible("yearEndAssets")) {
-    appendTableHeaderCell(row, "年初資産");
+    appendTableHeaderCell(row, lifePlanData.settings.baseDate ? "期首資産" : "年初資産");
     appendTableHeaderCell(row, "年末資産");
+  }
+  if (isTableColumnVisible("loanPayments")) {
+    appendTableHeaderCell(row, "年間通常返済");
+    appendTableHeaderCell(row, "うち元金");
+    appendTableHeaderCell(row, "繰上返済");
   }
 
   if (isTableColumnVisible("mortgage")) {
-    appendTableHeaderCell(row, "住宅ローン年初残高");
+    appendTableHeaderCell(row, lifePlanData.settings.baseDate ? "住宅ローン期首残高" : "住宅ローン年初残高");
     appendTableHeaderCell(row, "住宅ローン年末残高");
     appendTableHeaderCell(row, "住宅ローン年間利息");
   }
@@ -4326,6 +4433,7 @@ function renderLifePlanTableHeader(table, family) {
       isCompactLifePlanTable() ? "返戻円" : "ドル建終身 解約返戻金円（総資産外）",
       "dollar-insurance-column dollar-insurance-yen-column"
     );
+    appendTableHeaderCell(row, "返戻率", "dollar-insurance-column");
   }
 
   tableHead.appendChild(row);
@@ -4371,7 +4479,8 @@ function renderLifePlanTable() {
       row.classList.add("event-row");
     }
 
-    appendTableCell(row, `${result.year}年`);
+    const partial = lifePlanData.settings.baseDate && result.year === lifePlanData.settings.baseYear;
+    appendTableCell(row, result.year + (partial ? "年 残期" : "年"));
     if (isTableColumnVisible("familyAges")) {
       family.forEach(function (member) {
         const ageInfo = result.familyAges.find(function (familyAge) {
@@ -4404,6 +4513,11 @@ function renderLifePlanTable() {
       appendTableCell(row, formatYenForTable(result.endAssets), "number-cell", result.endAssets < 0);
     }
 
+    if (isTableColumnVisible("loanPayments")) {
+      appendTableCell(row, formatYenForTable(result.mortgageAnnualPayment), "number-cell");
+      appendTableCell(row, formatYenForTable(result.mortgageAnnualPrincipal), "number-cell");
+      appendTableCell(row, formatYenForTable(result.mortgagePrepayment), "number-cell");
+    }
     if (isTableColumnVisible("mortgage")) {
       appendTableCell(row, formatYenForTable(result.mortgageStartBalance), "number-cell");
       appendTableCell(row, formatYenForTable(result.mortgageEndBalance), "number-cell");
@@ -4435,6 +4549,9 @@ function renderLifePlanTable() {
         result.dollarInsuranceCashValueJpy > 0 ? formatYenForTable(result.dollarInsuranceCashValueJpy) : "-",
         "number-cell dollar-insurance-table-cell dollar-insurance-column dollar-insurance-yen-column compact-dollar-insurance-cell"
       );
+      appendTableCell(row, result.dollarInsuranceReturnRate === null ? "-" :
+        formatDollarInsuranceReturnRate({ returnRate: result.dollarInsuranceReturnRate }),
+        "number-cell dollar-insurance-column");
     }
 
     tableBody.appendChild(row);
@@ -4491,26 +4608,248 @@ function getTodayDateString() {
   return `${year}-${month}-${day}`;
 }
 
-// 読み込んだJSONが最低限のデータ構造を持っているか確認します。
-function isValidLifePlanData(data) {
-  return (
-    data !== null &&
-    typeof data === "object" &&
-    !Array.isArray(data) &&
-    data.settings !== null &&
-    typeof data.settings === "object" &&
-    Array.isArray(data.family) &&
-    Array.isArray(data.events) &&
-    data.assets !== null &&
-    typeof data.assets === "object" &&
-    data.income !== null &&
-    typeof data.income === "object" &&
-    data.expenses !== null &&
-    typeof data.expenses === "object"
-  );
+// 補完によって不正値が0や空配列に変わる前に、入力の構造と参照を検査します。
+function requireValid(condition, message) {
+  if (!condition) throw new Error(message);
 }
 
-// データ管理セクションにJSON操作UIを追加します。
+function checkNumber(value, label, min = 0, max = Number.MAX_SAFE_INTEGER, decimal = false) {
+  requireValid(Number.isFinite(value) && value >= min && value <= max &&
+    (decimal || Number.isSafeInteger(value)), label + "の数値が不正です");
+}
+
+function checkObject(value, label) {
+  requireValid(value && typeof value === "object" && !Array.isArray(value), label + "の形式が不正です");
+}
+
+// 項目の省略は旧形式で許可し、明示された値の型は検査します。
+function checkFields(object, strings, amounts = []) {
+  for (const key of strings) {
+    if (key in object) requireValid(typeof object[key] === "string", key + "は文字列で指定してください");
+  }
+  for (const key of amounts) {
+    if (key in object) checkNumber(object[key], key);
+  }
+}
+
+function checkRows(rows, label, withIds = true) {
+  requireValid(Array.isArray(rows), label + "は配列で指定してください");
+  const ids = new Set();
+  for (const row of rows) {
+    checkObject(row, label);
+    if (withIds) {
+      requireValid(typeof row.id === "string" && row.id.trim() && !ids.has(row.id),
+        label + "のIDが空または重複しています");
+      ids.add(row.id);
+    }
+    checkFields(row, ["name", "memo"]);
+  }
+  return ids;
+}
+
+function validateInsuranceRows(schedule) {
+  checkRows(schedule, "保険の推移", false);
+  const ages = new Set();
+  const years = new Set();
+  for (const row of schedule) {
+    checkNumber(row.policyYear, "保険年度", 1, 200);
+    checkNumber(row.age, "年齢", 0, 200);
+    requireValid(!ages.has(row.age) && !years.has(row.policyYear), "保険の年齢または保険年度が重複しています");
+    ages.add(row.age);
+    years.add(row.policyYear);
+    checkFields(row, ["elapsedPeriod"]);
+    for (const key of ["cumulativePremiumUsd", "cashValueUsd", "deathBenefitUsd", "reducedPaidUpInsuranceUsd", "returnRate"]) {
+      if (key === "returnRate" && !hasValue(row[key])) continue;
+      if (!(key in row) && ["deathBenefitUsd", "reducedPaidUpInsuranceUsd"].includes(key)) continue;
+      checkNumber(row[key], key, 0, Number.MAX_SAFE_INTEGER, true);
+    }
+  }
+}
+
+// 同じ検査を旧JSON、補完済みデータ、個別フォームの保存候補に使います。
+function validatePlan(data) {
+  checkObject(data, "家計データ");
+  for (const key of ["settings", "assets", "income", "expenses"]) checkObject(data[key], key);
+  const { settings, assets, income, expenses } = data;
+  // 空の内訳配列・0円は有効。対応する旧項目も新項目もないブロックとは区別します。
+  requireValid(["cashAccounts", "investmentItems", "cash", "investments", "otherAssets"].some(key => key in assets),
+    "資産の金額または内訳がありません");
+  requireValid(["salary", "bonus", "allowance", "otherIncome"].some(key => key in income), "収入の項目がありません");
+  requireValid(["monthlyItems", "annualItems", "livingMonthly", "mortgageMonthly", "insuranceMonthly",
+    "educationMonthly", "carMonthly", "otherFixedMonthly", "otherMonthly"].some(key => key in expenses),
+    "支出の金額または内訳がありません");
+  checkFields(settings, ["memo"]);
+  const { startYear, endYear, baseYear = startYear } = settings;
+  for (const year of [startYear, endYear, baseYear]) checkNumber(year, "計算年", 1900, 2200);
+  const yearError = validateCalculationSettings(startYear, endYear, baseYear);
+  requireValid(!yearError, yearError);
+  const familyIds = checkRows(data.family, "家族");
+  for (const person of data.family) {
+    checkFields(person, ["birthDate", "relationship"]);
+    const date = person.birthDate;
+    requireValid(person.name?.trim() && /^[1-9]\d{3}-\d{2}-\d{2}$/.test(date) &&
+      Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date,
+      "家族の名前または生年月日が不正です");
+  }
+  function checkFamily(id, label) {
+    requireValid(!hasValue(id) || familyIds.has(id), label + "の対象者が家族に存在しません");
+  }
+  checkRows(data.events, "イベント");
+  for (const event of data.events) {
+    checkFields(event, ["category"]);
+    checkFamily(event.targetFamilyId, "イベント");
+    requireValid(event.name?.trim() && (hasValue(event.scheduledYear) ||
+      (event.targetFamilyId && hasValue(event.targetAge))), "イベントの名前または発生条件が不正です");
+    if (hasValue(event.scheduledYear)) checkNumber(event.scheduledYear, "予定年", 1900, 2400);
+    if (hasValue(event.targetAge)) checkNumber(event.targetAge, "対象者年齢", 0, 200);
+    checkNumber(event.amount, "イベント金額", 1);
+  }
+  checkFields(assets, [], ["cash", "investments", "insurance", "otherAssets", "liabilities", "otherLiabilities"]);
+  checkFields(income, [], ["salary", "bonus", "allowance", "otherIncome"]);
+  if ("yearlyChanges" in income) {
+    checkRows(income.yearlyChanges, "年別収入", false);
+    for (const change of income.yearlyChanges) {
+      checkNumber(change.year, "収入年", 1900, 2400);
+      checkFields(change, [], ["salary", "bonus", "allowance", "otherIncome", "amount"]);
+    }
+  }
+  checkFields(expenses, [], ["livingMonthly", "mortgageMonthly", "insuranceMonthly",
+    "educationMonthly", "carMonthly", "otherFixedMonthly", "otherMonthly"]);
+  for (const [parent, key] of [[assets, "cashAccounts"], [assets, "investmentItems"],
+    [expenses, "monthlyItems"], [expenses, "annualItems"]]) {
+    if (!(key in parent)) continue;
+    checkRows(parent[key], key);
+    for (const item of parent[key]) checkNumber(item.amount, key);
+  }
+  if ("mortgage" in data) {
+    checkObject(data.mortgage, "住宅ローン");
+    checkFields(data.mortgage, [], ["currentBalance", "monthlyPayment"]);
+    if ("annualInterestRate" in data.mortgage) checkNumber(data.mortgage.annualInterestRate, "住宅ローン金利", 0, 100, true);
+  }
+  validateProjection(data);
+  if (hasValue(assets.otherLiabilities)) {
+    requireValid(hasValue(data.mortgage?.currentBalance), "内訳確定済みの住宅ローン残高がありません");
+    requireValid(!hasValue(assets.liabilities) || assets.liabilities === calculateLiabilities(data),
+      "負債合計と住宅ローン・その他負債の内訳が一致しません");
+  }
+  if ("dollarInsurance" in data) {
+    const policy = data.dollarInsurance;
+    checkObject(policy, "ドル建終身保険");
+    checkFields(policy, ["policyName", "scheduleText", "memo"]);
+    checkFamily(policy.targetFamilyMemberId, "ドル建終身保険");
+    if ("enabled" in policy) requireValid(typeof policy.enabled === "boolean", "保険の有効設定が不正です");
+    if ("exchangeRate" in policy) checkNumber(policy.exchangeRate, "為替レート", 0, Number.MAX_SAFE_INTEGER, true);
+    if ("schedule" in policy) validateInsuranceRows(policy.schedule);
+  }
+  if ("nisaManagement" in data) {
+    const nisa = data.nisaManagement;
+    checkObject(nisa, "NISA");
+    if ("startYear" in nisa) requireValid(nisa.startYear === NISA_RULES.startYear, "NISA開始年が不正です");
+    checkRows(nisa.members, "NISA対象者");
+    requireValid(nisa.members.length === 2, "NISA管理枠は2人分必要です");
+    const targets = new Set();
+    const recordIds = new Set();
+    for (const member of nisa.members) {
+      requireValid(/^[a-zA-Z0-9_-]+$/.test(member.id) && !(member.id in Object.prototype), "NISA対象者IDが不正です");
+      checkFields(member, ["fallbackName"]);
+      checkFamily(member.familyMemberId, "NISA");
+      if (member.familyMemberId) {
+        requireValid(!targets.has(member.familyMemberId), "NISA対象者が重複しています");
+        targets.add(member.familyMemberId);
+      }
+      checkRows(member.records, "NISA年次記録");
+      for (const record of member.records) {
+        requireValid(!recordIds.has(record.id), "NISA年次記録のIDが重複しています");
+        recordIds.add(record.id);
+        checkNumber(record.year, "NISA年", NISA_RULES.startYear, 9999);
+        for (const key of ["tsumitatePurchaseAmount", "growthPurchaseAmount", "tsumitateSoldBookValue", "growthSoldBookValue"]) {
+          checkNumber(record[key], record.year + "年のNISA金額");
+        }
+      }
+      const validation = validateNisaMemberRecords(member.records);
+      requireValid(validation.isValid, validation.message);
+    }
+  }
+}
+
+// 元データには触れず、補完の前後と年次計算の結果をすべて点検します。
+function preparePlan(input) {
+  validatePlan(input);
+  const data = ensureDataShape(cloneData(input));
+  validatePlan(data);
+  const results = calculateLifePlan(data);
+  requireValid(results.length === data.settings.endYear - data.settings.startYear + 1, "計算期間が不正です");
+  const values = [calculateTotalAssets(data), calculateNetAssets(data)];
+  for (const row of results) {
+    for (const value of Object.values(row)) {
+      if (typeof value === "number") values.push(value);
+    }
+  }
+  for (const row of data.dollarInsurance.schedule) {
+    values.push(row.cashValueUsd * data.dollarInsurance.exchangeRate,
+      row.cumulativePremiumUsd * data.dollarInsurance.exchangeRate, getDollarInsuranceDisplayReturnRate(row));
+  }
+  requireValid(values.every(value => Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER),
+    "計算結果が扱える数値の範囲を超えました");
+  return { data, results };
+}
+
+function parsePlanJson(text) {
+  return JSON.parse(text, (key, value) => {
+    requireValid(key !== "__proto__" && (typeof value !== "number" || Number.isFinite(value)),
+      "JSON内に無効な項目または数値があります");
+    return value;
+  });
+}
+
+// データが壊れているときは入力画面を隠し、サンプルによる上書きを防ぎます。
+function renderRecovery() {
+  for (const section of document.querySelectorAll("main > section")) {
+    section.hidden = section.id !== "data-management-section";
+  }
+  document.querySelector(".main-tabs").hidden = true;
+  getElement("more-heading").hidden = true;
+  getUiState().collapsedSections.dataManagement = false;
+  renderDataManagement();
+  setupCollapsibleSections();
+  showMessage("復旧モード：通常保存を停止しています", "error");
+}
+
+function renderBackupHistory(container) {
+  container.appendChild(createTextElement("h3", "list-title", "バックアップ履歴"));
+  container.appendChild(createTextElement("p", "list-memo",
+    "変更前のデータを最大10世代保持します。ブラウザデータを削除すると履歴も消えます。重要な変更後はJSONを端末外にも保存してください。"));
+  let history;
+  try {
+    history = readBackups();
+  } catch {
+    const warning = getElement("storage-alert");
+    warning.hidden = false;
+    warning.textContent += "バックアップ履歴を読み取れません。上書きせず、現在のデータをJSONで退避してください。";
+    return;
+  }
+  if (!history.length) container.appendChild(createTextElement("p", "list-meta", "履歴はまだありません。"));
+  for (const entry of history) {
+    const row = document.createElement("div");
+    row.className = "backup-history-row";
+    row.appendChild(createTextElement("span", "list-meta",
+      new Date(entry.savedAt).toLocaleString("ja-JP") + "　" + entry.reason));
+    const restore = createTextElement("button", "secondary-button small-button", "復元");
+    restore.type = "button";
+    restore.addEventListener("click", () => {
+      replacePlan(entry.data, "バックアップの復元", "バックアップを復元しました");
+    });
+    row.appendChild(restore);
+    container.appendChild(row);
+  }
+}
+
+// 復旧中は読み込みに失敗した原文をそのまま取り出せるようにします。
+function backupText() {
+  return recoveryMessage ? storedText : JSON.stringify(lifePlanData, null, 2);
+}
+
+// データ管理の操作と履歴を描画します。
 function renderDataManagement() {
   const dataManagementSection = getElement("data-management-section");
 
@@ -4528,7 +4867,16 @@ function renderDataManagement() {
 
   clearElement(extraArea);
 
-  const description = createTextElement("p", "list-meta", "バックアップ用にJSONファイルを書き出し・読み込みできます");
+  const save = getElement("save-data-button");
+  save.textContent = "確定済みデータを保存";
+  save.disabled = Boolean(recoveryMessage);
+  getElement("reset-data-button").disabled = Boolean(recoveryMessage);
+  // データ管理が閉じていても復旧が必要な状態を隠さない。
+  const warning = getElement("storage-alert");
+  warning.textContent = recoveryMessage;
+  warning.hidden = !recoveryMessage;
+  const description = createTextElement("p", "list-meta",
+    "各フォームで確定した内容だけを保存・出力します。JSONの読み込みでデータを復元できます。");
   const buttonRow = document.createElement("div");
   const exportButton = document.createElement("button");
   const showBackupButton = document.createElement("button");
@@ -4593,6 +4941,12 @@ function renderDataManagement() {
   extraArea.appendChild(description);
   extraArea.appendChild(buttonRow);
   extraArea.appendChild(backupPanel);
+  if (recoveryMessage) {
+    exportButton.textContent = "破損した原文を取り出す";
+    exportButton.disabled = showBackupButton.disabled = copyBackupButton.disabled = storedText === null;
+    importInput.disabled = storedText === null;
+  }
+  renderBackupHistory(extraArea);
   applyFormPanelState("backupText");
 }
 
@@ -4606,7 +4960,7 @@ function showBackupText() {
   }
 
   try {
-    backupTextArea.value = JSON.stringify(lifePlanData, null, 2);
+    backupTextArea.value = backupText();
     openFormPanel("backupText");
     backupTextArea.focus();
     showMessage("バックアップ文字列を表示しました", "success");
@@ -4670,7 +5024,7 @@ function copyBackupText() {
 // 現在のデータをJSONファイルとして書き出します。
 function exportJson() {
   try {
-    const jsonText = JSON.stringify(lifePlanData, null, 2);
+    const jsonText = backupText();
     const blob = new Blob([jsonText], {
       type: "application/json"
     });
@@ -4678,7 +5032,7 @@ function exportJson() {
     const link = document.createElement("a");
 
     link.href = url;
-    link.download = `life-plan-backup-${getTodayDateString()}.json`;
+    link.download = (recoveryMessage ? "life-plan-recovery-" : "life-plan-backup-") + getTodayDateString() + ".json";
 
     if (document.body) {
       document.body.appendChild(link);
@@ -4707,36 +5061,11 @@ function importJson(file) {
   try {
     const reader = new FileReader();
 
-    reader.onload = function (event) {
+    reader.onload = function () {
       try {
-        const jsonText = String((event.target && event.target.result) || "");
-        const importedData = JSON.parse(jsonText);
-
-        if (!isValidLifePlanData(importedData)) {
-          showMessage("JSONインポートに失敗しました", "error");
-          return;
-        }
-
-        const shouldImport = confirm("現在のデータを読み込んだJSONで上書きしますか？");
-
-        if (!shouldImport) {
-          showMessage("JSONインポートをキャンセルしました", "success");
-          return;
-        }
-
-        lifePlanData = ensureDataShape(importedData);
-        const saved = saveData();
-        editingFamilyId = null;
-        editingEventId = null;
-        editingNisaRecordIds = {};
-        renderAll();
-
-        if (saved) {
-          showMessage("JSONをインポートしました", "success");
-        }
+        replacePlan(parsePlanJson(reader.result), "JSONインポート", "JSONをインポートしました");
       } catch (error) {
-        console.warn("JSONインポートに失敗しました。", error);
-        showMessage("JSONインポートに失敗しました", "error");
+        reportSaveError(error);
       }
     };
 
@@ -4757,13 +5086,15 @@ function runRenderStep(renderFunction, name) {
   try {
     renderFunction();
   } catch (error) {
+    if (applyingSave) throw error;
     console.warn(`${name} の描画に失敗しました。`, error);
   }
 }
 
 // 画面全体を再描画します。
-function renderAll() {
-  lifePlanResults = calculateLifePlan(lifePlanData);
+function renderAll(results) {
+  lifePlanResults = results || calculateLifePlan(lifePlanData);
+  for (const section of document.querySelectorAll("main > section")) section.hidden = false;
   runRenderStep(renderDashboard, "ダッシュボード");
   runRenderStep(renderCalculationSettingsSection, "計算設定");
   runRenderStep(renderFamilyList, "家族一覧");
@@ -4772,6 +5103,7 @@ function renderAll() {
   runRenderStep(renderEventForm, "イベント追加フォーム");
   runRenderStep(renderFinanceSummaries, "資産・収入・支出サマリー");
   runRenderStep(renderFinanceForm, "資産・収入・支出編集フォーム");
+  runRenderStep(renderBalanceHistory, "資産推移・履歴");
   runRenderStep(renderNisaSection, "NISA枠管理");
   runRenderStep(renderMortgageScheduleSection, "住宅ローン残高推移");
   runRenderStep(renderDollarInsuranceSection, "ドル建終身保険");
@@ -4780,6 +5112,7 @@ function renderAll() {
   runRenderStep(renderAssetChart, "年末資産グラフ");
   runRenderStep(renderDataManagement, "データ管理");
   runRenderStep(setupCollapsibleSections, "セクション開閉");
+  runRenderStep(refreshScreens, "画面切替・年別表示");
 }
 
 // 古い再描画入口を残し、renderAll に処理を集約します。
@@ -4789,30 +5122,31 @@ function renderApp() {
 
 // アプリを初期化します。
 function initApp() {
-  try {
-    lifePlanData = loadData();
-    lifePlanUiState = loadUiState();
-    lifePlanResults = calculateLifePlan(lifePlanData);
-
-    const saveButton = getElement("save-data-button");
-    const resetButton = getElement("reset-data-button");
-
-    if (saveButton) {
-      saveButton.addEventListener("click", saveData);
+  lifePlanData = loadData();
+  lifePlanUiState = loadUiState();
+  setupNavigation();
+  document.addEventListener("beforeinput", handleWideNumber);
+  document.addEventListener("paste", handleWideNumber);
+  getElement("save-data-button").addEventListener("click", saveData);
+  getElement("reset-data-button").addEventListener("click", resetData);
+  const notice = createTextElement("p", "", "");
+  notice.id = "draft-notice";
+  notice.setAttribute("role", "status");
+  getElement("app-message").before(notice);
+  document.addEventListener("input", trackDraft);
+  document.addEventListener("change", trackDraft);
+  window.addEventListener("beforeunload", event => {
+    if (!getDrafts().length) return;
+    event.preventDefault();
+    event.returnValue = "";
+  });
+  window.addEventListener("storage", event => {
+    if ((event.key === getStorageKey() || event.key === null) && event.newValue !== storedText) {
+      showMessage("別のタブでデータが更新されました。入力を控えて再読み込みしてください。", "error");
     }
-
-    if (resetButton) {
-      resetButton.addEventListener("click", resetData);
-    }
-
-    renderAll();
-  } catch (error) {
-    console.warn("アプリの初期化に失敗しました。", error);
-    lifePlanData = getInitialDataCopy();
-    lifePlanResults = calculateLifePlan(lifePlanData);
-    renderAll();
-    showMessage("アプリの初期化に失敗しました", "error");
-  }
+  });
+  if (recoveryMessage) renderRecovery();
+  else renderAll();
 }
 
 // HTML の読み込みが終わってからアプリを起動します。

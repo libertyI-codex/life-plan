@@ -476,7 +476,63 @@ td {
   background: #ffe7e3;
 }
 
+#draft-notice:not(:empty),
+.debt-notice,
+.insurance-preview {
+  padding: 10px 12px;
+  color: #664413;
+  background: #fff8e6;
+  border-radius: 6px;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+#draft-notice {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  width: min(1180px, calc(100% - 24px));
+  margin: 0 auto;
+}
+
+#draft-notice:empty,
+#draft-notice:has(+ #app-message:not(:empty)),
+main > section[hidden] {
+  display: none;
+}
+
+[data-unsaved] {
+  border-inline-start: 3px solid #c58b28;
+  padding-inline-start: 8px;
+}
+
+.insurance-preview {
+  max-height: 16rem;
+  overflow: auto;
+}
+
+.backup-history-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding-block: 8px;
+  border-top: 1px solid #dfe5e7;
+  overflow-wrap: anywhere;
+}
+
+#data-management-extra input[type="file"] {
+  max-width: 100%;
+  min-width: 0;
+}
+
+#app-message.message-error {
+  color: #922b25;
+  background: #fff4ef;
+}
+
 #app-message {
+  z-index: 5;
   position: sticky;
   bottom: 0;
   width: min(1180px, calc(100% - 32px));
@@ -635,14 +691,6 @@ td {
 .summary-row-primary .summary-row-value {
   color: #1f5e55;
   font-weight: 700;
-}
-
-.finance-base-year-note {
-  margin: 0;
-  padding: 10px 12px;
-  background: #f7f9f9;
-  border-left: 3px solid #9aaca8;
-  border-radius: 4px;
 }
 
 #finance-form {
@@ -1433,4 +1481,649 @@ textarea {
     width: calc(100% - 24px);
     min-height: 46px;
   }
+}
+
+/* 基準日、年内の収支と返済予定 */
+#finance-form > .plan-details,
+#finance-form > .balance-date-row,
+#finance-form > .form-field,
+#finance-form > .loan-card {
+  grid-column: 1 / -1;
+}
+
+#finance-form [hidden] {
+  display: none;
+}
+
+.balance-date-row {
+  display: grid;
+  align-items: end;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+}
+
+.plan-details {
+  min-width: 0;
+  padding: 0 12px;
+  margin: 10px 0;
+  background: #f7faf9;
+  border: 1px solid #dce6e3;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.plan-details > summary {
+  cursor: pointer;
+  padding: 11px 0;
+  color: #205f54;
+  font-weight: 600;
+}
+
+.plan-details[open] {
+  padding-bottom: 12px;
+}
+
+.plan-grid {
+  align-items: end;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+  margin: 10px 0;
+}
+
+.plan-grid > *,
+.balance-date-row > *,
+#history-content,
+#history-content > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.loan-rows .plan-grid {
+  padding-block: 8px;
+  border-top: 1px solid #dce6e3;
+}
+
+.loan-comparison,
+.history-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(2, minmax(0, 1.2fr));
+  font-size: 0.9rem;
+  line-height: 1.4;
+  margin-block: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.loan-comparison > *,
+.history-summary > * {
+  padding: 8px 2px;
+  text-align: right;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid #e3ece9;
+}
+
+.loan-comparison > :nth-child(3n + 1),
+.history-summary > :nth-child(3n + 1) {
+  text-align: left;
+}
+
+.loan-comparison > :nth-child(-n + 3),
+.history-summary > :nth-child(-n + 3) {
+  color: #205f54;
+  font-weight: 600;
+}
+
+/* 実績グラフは予測表とは別に、常に表示幅に収める */
+.history-chart {
+  max-width: 760px;
+  margin: 18px auto;
+}
+
+.history-chart svg {
+  display: block;
+  width: 100%;
+  font-size: 12px;
+  fill: #465c5a;
+  cursor: crosshair;
+}
+
+.history-legend,
+.history-amounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.85rem;
+}
+
+.history-legend .checkbox-field {
+  gap: 5px;
+  padding: 5px 8px;
+}
+
+.history-amounts {
+  padding: 10px;
+  background: #f4f8f7;
+  border-radius: 6px;
+  gap: 6px 16px;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.history-change.positive {
+  color: #097054;
+}
+
+.history-change.negative {
+  color: #a23e32;
+}
+
+.snapshot-breakdown,
+.snapshot-row > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: 0.9rem;
+}
+
+.snapshot-row > summary > :nth-child(even),
+.snapshot-breakdown dd {
+  margin: 0;
+  text-align: right;
+}
+
+.snapshot-row > summary > :first-child::before {
+  content: "＋ ";
+}
+
+.snapshot-row[open] > summary > :first-child::before {
+  content: "− ";
+}
+
+.snapshot-row > summary > span {
+  font-weight: 400;
+  color: #475760;
+}
+
+.snapshot-editor {
+  display: grid;
+  gap: 12px;
+  padding-block: 12px;
+}
+
+@media (max-width: 540px) {
+  .history-summary,
+  .loan-comparison,
+  .snapshot-row > summary {
+    font-size: 0.79rem;
+  }
+
+  .history-chart .plan-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .history-chart .plan-grid select {
+    padding-inline: 4px;
+  }
+
+  .plan-details {
+    padding-inline: 9px;
+  }
+}
+
+/* Ver.1.6: 既存の折りたたみとタブの非表示を常に優先する。 */
+:root {
+  --ink: #192e33;
+  --muted: #53686f;
+  --accent: #05695c;
+  --soft: #e8f6f0;
+  --line: #dce7e4;
+  --loss: #b13828;
+  --paper: #f4f7f7;
+}
+[hidden] { display: none !important; }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", Meiryo, sans-serif;
+  font-variant-numeric: tabular-nums;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+body :is(input, select, textarea) {
+  min-width: 0;
+  font-size: 16px;
+  scroll-margin-block: 85px 140px;
+}
+body :is(button, select, summary, .checkbox-field) { min-height: 44px; }
+body :is(button, summary, select):focus-visible { outline: 3px solid #309980; outline-offset: 2px; }
+button { scroll-margin-block: 70px 115px; }
+.app-header {
+  padding: 14px 15px 0;
+  box-shadow: none;
+  border-bottom: 1px solid var(--line);
+}
+.app-header h1 { max-width: 1120px; font-size: 20px; color: var(--ink); }
+.main-tabs, .mode-control, .member-control {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+}
+.main-tabs {
+  max-width: 1120px;
+  margin: 6px auto 0;
+  grid-template-columns: repeat(4, minmax(0,1fr));
+}
+.main-tabs button, .mode-control button, .member-control button {
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  min-width: 0;
+  padding: 8px 2px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.main-tabs button {
+  border-radius: 0;
+  font-size: 16px;
+  border-bottom: 3px solid transparent;
+}
+.main-tabs button[aria-pressed=true] { color: var(--accent); border-color: var(--accent); }
+main {
+  width: min(1120px, calc(100% - 30px));
+  margin: 14px auto 36px;
+}
+main > section {
+  padding: 12px 16px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  box-shadow: none;
+  margin-bottom: 10px;
+  overflow-wrap: anywhere;
+}
+main > :is(.priority-section, #history-section) {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+main > section h2, #more-heading { color: var(--ink); font-size: 20px; }
+#more-heading { margin: 27px 0 12px; }
+#more-heading ~ section h2 { font-size: 17px; }
+.collapsible-header { margin-bottom: 10px; align-items: center; }
+.is-collapsed .collapsible-header { margin: 0; }
+button.section-toggle-button {
+  color: var(--accent);
+  font-size: 14px;
+  background: transparent;
+  border: 0;
+  min-width: 0;
+  min-height: 44px;
+  width: auto;
+  padding: 6px 5px;
+}
+.section-toggle-button::after, .year-browser button::after, .finance-group > summary::after {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  margin: 0 3px 3px 10px;
+}
+.section-toggle-button[aria-expanded=true]::after, .finance-group[open] > summary::after {
+  transform: rotate(225deg);
+  margin-bottom: -2px;
+}
+.primary-button { background: var(--accent); }
+.danger-button { background: var(--loss); }
+.list-meta, .list-memo, .table-scroll-hint { color: var(--muted); }
+.mode-control, .member-control {
+  background: #dfeae7;
+  border-radius: 13px;
+  padding: 4px;
+  gap: 4px;
+}
+:is(.mode-control, .member-control) button[aria-pressed=true] {
+  background: white;
+  color: var(--accent);
+  box-shadow: 0 1px 4px #163d3320;
+  font-weight: 700;
+  border-radius: 10px;
+}
+.year-browser {
+  display: grid;
+  grid-template-columns: 44px minmax(0,1fr) 44px;
+  margin: 10px auto;
+  align-items: center;
+  max-width: 420px;
+}
+.year-browser select {
+  font-weight: 700;
+  text-align: center;
+  color: var(--ink);
+  background: transparent;
+  border: none;
+  justify-self: center;
+  width: auto;
+  max-width: 100%;
+}
+.year-browser button {
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  color: var(--accent);
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  padding: 0;
+}
+.year-browser button::after { transform: rotate(-45deg); margin: 0 4px 0 0; }
+#period-prev::after { transform: rotate(135deg); margin: 0 0 0 4px; }
+.forecast-layout, .forecast-main { min-width: 0; }
+.forecast-panel {
+  background: linear-gradient(125deg,#064941,#09655a);
+  color: white;
+  padding: 14px 6px 10px;
+  border-radius: 16px;
+}
+.forecast-panel h3 { margin: 0 10px; font-size: 16px; }
+.forecast-panel h3::after { content: "万円"; float: right; color: #dfefe7; font-size: 13px; font-weight: 400; }
+#forecast-plot {
+  position: relative;
+  height: 148px;
+  padding-bottom: 24px;
+  display: grid;
+  grid-template-columns: repeat(var(--count),minmax(0,1fr));
+}
+#forecast-plot svg {
+  position: absolute;
+  width: 100%;
+  height: calc(100% - 24px);
+  fill: none;
+  stroke: #a6efb3;
+  stroke-width: 2.5;
+  pointer-events: none;
+  background: linear-gradient(to top, #ccffde23 1px, transparent 1px) left bottom / 100% 33.33%;
+}
+button.year-point {
+  color: white;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  background: transparent;
+  position: relative;
+  height: 100%;
+  line-height: 1.15;
+  font-size: 13px;
+  border-radius: 6px;
+}
+.year-point::after {
+  position: absolute;
+  left: 50%;
+  top: var(--position);
+  transform: translate(-50%,-50%);
+  content: "";
+  width: 8px;
+  height: 8px;
+  background: #a6efb3;
+  border-radius: 50%;
+}
+.year-point[aria-pressed=true]::after { background: white; box-shadow: 0 0 0 4px #a6efb34d; }
+.year-point strong, .year-point span {
+  position: absolute;
+  inset-inline: 0;
+  overflow-wrap: anywhere;
+  bottom: calc(100% - var(--position) + 10px);
+  text-shadow: 0 1px 3px #064941;
+}
+.year-point .long-value { font-size: 11px; }
+.year-point span { bottom: -18px; color: #e6f5ef; }
+#annual-list, #year-sheet, #asset-summary, .history-summary, .history-chart, .nisa-member-card {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  box-shadow: none;
+  color: var(--ink);
+}
+#annual-list { margin-top: 12px; padding: 10px 0 4px; }
+.annual-unit, .annual-note { margin: 0 12px; font-size: 13px; color: var(--muted); }
+.annual-unit { text-align: right; }
+.annual-note { padding-block: 5px; }
+.annual-grid, .snapshot-labels, .snapshot-row > summary {
+  display: grid;
+  grid-template-columns: 3em repeat(3, minmax(0,1fr));
+  align-items: center;
+  text-align: right;
+  gap: 4px;
+  padding: 9px 11px;
+}
+.annual-grid > *, .snapshot-row > summary > * { min-width: 0; overflow-wrap: anywhere; }
+.annual-grid > :first-child, .snapshot-labels > :first-child, .snapshot-row > summary > :first-child { text-align: left; }
+.year-heading, .snapshot-labels { color: var(--muted); font-size: 13px; font-weight: 600; }
+.year-heading { grid-template-columns: 48px repeat(3,minmax(0,1fr)); }
+button.year-line {
+  width: 100%;
+  padding-block: 14px;
+  font-size: 16px;
+  line-height: 1.4;
+  color: var(--ink);
+  background: white;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+.year-line:last-child { border-radius: 0 0 13px 13px; }
+.year-line > :nth-child(3) { font-weight: 700; }
+.year-line:hover, .year-line[aria-pressed=true] { background: var(--soft); }
+.year-line[aria-pressed=true] { box-shadow: inset 3px 0 var(--accent); }
+.gain, .history-change.positive { color: var(--accent); }
+.loss, .history-change.negative, .negative { color: var(--loss); }
+.year-events {
+  grid-column: 1/-1;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--muted);
+}
+.year-events::before { content: ""; width: 6px; height: 6px; flex: none; border-radius: 50%; background: #b28146; }
+.year-events > :first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.year-events > :last-child { margin-left: auto; max-width: 68%; flex: none; text-align: right; }
+.sheet-open { overflow: hidden; }
+#year-sheet {
+  width: 100%;
+  max-width: none;
+  padding: 0 16px calc(18px + env(safe-area-inset-bottom));
+  position: fixed;
+  inset: auto 0 0;
+  margin: 0;
+  max-height: 85vh;
+  max-height: 85dvh;
+  border-radius: 16px 16px 0 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#year-sheet::backdrop { background: #112d31a3; }
+.sheet-top, .amount-row, .asset-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+}
+.sheet-top { position: sticky; top: 0; background: white; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.sheet-top h3 { margin: 0; font-size: 20px; }
+.sheet-close { width: auto; padding: 6px 12px; color: var(--accent); background: var(--soft); }
+.amount-row { padding: 8px 0; }
+.amount-row > * { min-width: 0; overflow-wrap: anywhere; }
+.amount-row strong { text-align: right; }
+.amount-row.emphasis { border-top: 1px solid var(--line); padding-top: 14px; font-size: 18px; }
+.amount-row.emphasis strong:not(.loss) { color: var(--accent); }
+#detail-view { margin-top: 14px; min-width: 0; }
+#life-plan-section .table-scroll { margin-inline: 0; background: white; }
+@media (min-width: 1000px) {
+  .mode-control { width: 320px; }
+  .year-browser { margin: 0 0 16px auto; }
+  #annual-view .year-browser { margin-top: -48px; }
+  .forecast-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(340px, 1fr); align-items: start; gap: 20px; }
+  #year-sheet { position: static; border-radius: 15px; max-height: none; padding: 12px 22px 20px; }
+  .sheet-top { position: static; }
+  #forecast-plot { height: 186px; }
+  button.year-point { font-size: 16px; }
+  .annual-grid { padding-inline: 22px; }
+  .year-heading { font-size: 15px; }
+}
+/* 家計の確定額と編集中の内訳 */
+#finance-section-content:not([hidden]) {
+  grid-template-columns: minmax(0,1fr);
+  gap: 12px;
+}
+#asset-summary { padding: 14px 16px; }
+.asset-heading { font-size: 14px; color: var(--muted); }
+.asset-total, .nisa-remaining { display: block; font-size: 28px; font-weight: 700; color: var(--accent); }
+.allocation-bar { display: flex; margin: 14px 0 8px; border-radius: 5px; overflow: hidden; height: 9px; }
+.allocation-key, .allocation-key span { display: flex; flex-wrap: wrap; gap: 5px 12px; align-items: center; }
+.allocation-key { font-size: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.allocation-key span { gap: 4px; }
+.allocation-key span::before { content: ""; width: 9px; height: 9px; border-radius: 2px; }
+.allocation-key span:first-child::before, .allocation-bar span:first-child { background: #05695c; }
+.allocation-key span:nth-child(2)::before, .allocation-bar span:nth-child(2) { background: #508fc1; }
+.allocation-key span:last-child::before, .allocation-bar span:last-child { background: #cb903b; }
+#finance-section-content .summary-card { border: 1px solid var(--line); border-radius: 14px; box-shadow: none; }
+#finance-form, .finance-group { display: block; min-width: 0; }
+#finance-form > * { margin: 10px 0; }
+#finance-form > .finance-group {
+  border: 1px solid var(--line);
+  background: white;
+  border-radius: 14px;
+  margin: 7px 0;
+}
+.finance-group > summary {
+  cursor: pointer;
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1fr auto 22px;
+  padding: 14px 12px;
+  gap: 4px;
+}
+.finance-group > summary::-webkit-details-marker, .snapshot-row > summary::-webkit-details-marker { display: none; }
+.finance-group > summary > strong { text-align: right; color: var(--accent); }
+.finance-group[open] > summary { background: var(--soft); border-radius: 14px 14px 0 0; }
+.finance-group .finance-settings-card { margin: 0; padding: 12px; border: 0; box-shadow: none; border-radius: 14px; }
+.finance-group .finance-settings-card > h3, .finance-group .finance-item-editor-heading .list-title { display: none; }
+.finance-group .finance-item-row { padding: 10px 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; }
+#finance-form .finance-item-field input, #finance-form input, #finance-form select, #snapshot-form input { font-size: 16px; }
+.finance-group .finance-item-field, .finance-group .form-field { min-width: 0; }
+.finance-actions {
+  position: sticky;
+  z-index: 3;
+  bottom: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 12px;
+  padding: 8px 0 calc(8px + env(safe-area-inset-bottom));
+  background: var(--paper);
+}
+.finance-actions button { padding: 8px; min-height: 46px; }
+#finance-status, #finance-error { grid-column: 1/-1; font-size: 14px; text-align: center; color: var(--muted); }
+[data-unsaved] #finance-status { color: #815018; font-weight: bold; }
+#finance-error { color: var(--loss); margin: 0; }
+#finance-error:empty { display: none; }
+body:has(#finance-form[data-unsaved]):has(#finance-section:not([hidden]) #finance-form-panel:not([hidden])) #draft-notice { position: static; }
+#finance-form :is(input, select, textarea, summary) { scroll-margin-bottom: calc(125px + env(safe-area-inset-bottom)); }
+#draft-notice:not(:empty), #app-message:not(:empty) { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+#app-message.message-error { color: var(--loss); background: #fff5f3; }
+#asset-summary .amount-row { font-size: 15px; padding-top: 6px; padding-bottom: 0; }
+#finance-form-toggle-button {
+  width: auto;
+  display: block;
+  margin: 0 0 0 auto;
+  padding: 5px 8px;
+  border: 0;
+  color: var(--accent);
+  background: transparent;
+}
+#finance-form > .balance-date-row { margin-top: 0; }
+#finance-form > .list-memo { line-height: 1.45; }
+#finance-form .finance-actions button { font-size: 16px; }
+.nisa-member-card .nisa-record-form-disclosure { border-radius: 12px; background: var(--soft); }
+.nisa-member-card .nisa-record-form-disclosure > summary { color: var(--accent); font-size: 16px; }
+.nisa-member-card .nisa-record-form { background: white; border-radius: 0 0 12px 12px; }
+@media (min-width: 1000px) {
+  #finance-section-content:not([hidden]) { grid-template-columns: minmax(0,1fr) minmax(0,1.8fr); align-items: start; }
+  #finance-section-content > #finance-form-area { grid-column: 2; grid-row: 1 / span 4; }
+  #finance-form-area .finance-actions { grid-template-columns: 1fr 150px 150px; align-items: center; }
+  #finance-form-area #finance-status { grid-column: 1; }
+  .history-summary, .history-chart { padding: 16px; }
+}
+@media (max-width: 999px) {
+  #finance-section-content > #finance-form-area { grid-row: 2; }
+  .finance-group .finance-settings-card .form-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 700px) {
+  #finance-form .finance-item-row, #snapshot-form .finance-item-row { grid-template-columns: minmax(0,1fr) minmax(0,1.2fr) auto; gap: 6px; }
+  #finance-form .finance-item-row input, #snapshot-form .finance-item-row input { padding-inline: 5px; }
+  .finance-item-delete-button { min-width: 45px; }
+  #snapshot-form { grid-template-columns: minmax(0,1fr); }
+}
+
+/* 実績と名義別の非課税枠 */
+.history-summary, .history-chart { padding: 12px; }
+.history-chart { max-width: 100%; }
+.history-chart svg { max-width: 760px; margin: auto; }
+.snapshot-labels, .snapshot-row > summary {
+  grid-template-columns: 3em repeat(3,minmax(0,1fr));
+  padding-inline: 7px;
+  font-size: 14px;
+}
+.snapshot-row.plan-details { padding-inline: 0; background: white; }
+.snapshot-row.plan-details > :not(summary) { margin-inline: 12px; }
+.snapshot-row > summary time span { display: block; }
+.snapshot-row > summary time:first-child::before, .snapshot-row[open] > summary time:first-child::before { content: none; }
+.snapshot-row > summary .history-change.positive { color: var(--accent); }
+.snapshot-row > summary :is(.history-change.negative, .loss) { color: var(--loss); }
+.snapshot-row[open] > summary { background: var(--soft); }
+.snapshot-row > summary > span:last-child { font-weight: 600; }
+.history-change { overflow-wrap: anywhere; }
+.member-control { margin-bottom: 12px; }
+.nisa-member-title { margin-bottom: 4px; }
+.nisa-summary-heading { color: var(--muted); margin-bottom: 0; }
+.nisa-summary-grid { margin-top: 14px; }
+.nisa-summary-grid > div { min-width: 0; }
+.nisa-summary-grid .nisa-summary-note { font-size: 14px; }
+.nisa-progress { margin-top: 8px; }
+.nisa-progress progress {
+  display: block;
+  appearance: none;
+  height: 9px;
+  width: 100%;
+  background: var(--soft);
+  border: none;
+  border-radius: 7px;
+  overflow: hidden;
+}
+.nisa-progress progress::-webkit-progress-bar { background: var(--soft); }
+.nisa-progress progress::-webkit-progress-value { background: var(--accent); }
+.nisa-progress progress::-moz-progress-bar { background: var(--accent); }
+.nisa-progress > span { color: var(--muted); font-size: 14px; }
+.nisa-editor-name { color: var(--accent); }
+.nisa-member-card .nisa-record-actions { display: flex; gap: 8px; }
+.nisa-member-card .nisa-record-actions button { min-height: 44px; }
+.nisa-member-selector, .nisa-record-form-grid { min-width: 0; }
+.nisa-record-form-grid .form-field, .nisa-member-selector .form-field { min-width: 0; }
+.nisa-member-card .nisa-table-scroll { margin-inline: 0; }
+@media (min-width: 1000px) {
+  .nisa-years { display: none; }
+}
+@media (max-width: 540px) {
+  .history-chart .plan-grid select { font-size: 16px; }
+  .snapshot-labels, .snapshot-row > summary { font-size: 13px; }
+  .nisa-member-card .nisa-summary-item { grid-template-columns: minmax(0,1fr) auto; gap: 5px; }
+  .nisa-member-card .nisa-summary-note { grid-column: 1/-1; }
+  .nisa-member-card .nisa-record-form-grid { grid-template-columns: minmax(0,1fr); }
+  .nisa-member-card .nisa-record-form-grid input { font-size: 16px; }
+  .history-chart .history-legend label { min-height: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) and (max-width: 999px) {
+  #year-sheet[open] { animation: enter-sheet 160ms ease-out; }
+  @keyframes enter-sheet { from { transform: translateY(14%); opacity: .5; } }
 }

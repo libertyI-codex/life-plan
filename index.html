@@ -2,23 +2,51 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>家計ライフプラン表</title>
-  <link rel="stylesheet" href="style.css">
-    <link rel="icon" type="image/svg+xml" href="./icons/favicon-final.svg?v=lc-final-20260712">
-    <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-final.png?v=lc-final-20260712">
-    <link rel="manifest" href="./manifest.webmanifest?v=lc-final-20260712">
+  <link rel="stylesheet" href="style.css?v=16p1-20261220">
+    <link rel="icon" type="image/svg+xml" href="./icons/favicon-final.svg?v=16p1-20261220">
+    <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-final.png?v=16p1-20261220">
+    <link rel="manifest" href="./manifest.webmanifest?v=16p1-20261220">
 </head>
 <body>
   <header class="app-header">
     <h1>家計ライフプラン表</h1>
-    <p>家族の年齢・イベント・資産推移を年単位で確認</p>
+    <nav class="main-tabs" aria-label="家計ライフプラン表">
+      <button type="button" aria-controls="life-plan-section" aria-pressed="true">プラン表</button>
+      <button type="button" aria-controls="finance-section" aria-pressed="false">家計入力</button>
+      <button type="button" aria-controls="history-section" aria-pressed="false">資産履歴</button>
+      <button type="button" aria-controls="nisa-section" aria-pressed="false">NISA</button>
+    </nav>
   </header>
 
   <main>
+    <p id="storage-alert" class="debt-notice" role="alert" hidden></p>
     <section id="life-plan-section" class="priority-section priority-life-plan" aria-labelledby="life-plan-heading">
       <h2 id="life-plan-heading">ライフプラン表</h2>
-      <div class="table-scroll">
+      <div class="mode-control" role="group" aria-label="表示方法">
+        <button type="button" aria-controls="annual-view" aria-pressed="true">年別</button>
+        <button type="button" aria-controls="detail-view" aria-pressed="false">詳細表</button>
+      </div>
+      <div id="annual-view">
+        <div class="year-browser">
+          <button type="button" id="period-prev" aria-label="前の期間" title="前の期間"></button>
+          <select id="year-period" aria-label="表示する期間"></select>
+          <button type="button" id="period-next" aria-label="次の期間" title="次の期間"></button>
+        </div>
+        <div class="forecast-layout">
+          <div class="forecast-main">
+            <div class="forecast-panel">
+              <h3>年末資産の見込み</h3>
+              <div id="forecast-plot"></div>
+            </div>
+            <div id="annual-list"></div>
+          </div>
+          <dialog id="year-sheet" aria-labelledby="sheet-year"></dialog>
+        </div>
+      </div>
+      <div id="detail-view" hidden>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="ライフプラン詳細表">
         <table id="life-plan-table">
           <thead>
             <tr>
@@ -36,6 +64,7 @@
           <tbody id="life-plan-table-body"></tbody>
         </table>
       </div>
+      </div>
     </section>
 
     <section id="finance-section" class="priority-section priority-finance" aria-labelledby="finance-heading">
@@ -46,6 +75,12 @@
       <div id="finance-form-area"></div>
     </section>
 
+    <section id="history-section" aria-labelledby="history-heading">
+      <h2 id="history-heading">資産推移・履歴（実績）</h2>
+      <div id="history-content"></div>
+    </section>
+
+    <h2 id="more-heading">その他の設定・管理</h2>
     <section id="event-section" aria-labelledby="event-heading">
       <h2 id="event-heading">イベント設定</h2>
       <div id="event-list"></div>
@@ -58,7 +93,7 @@
     </section>
 
     <section id="asset-chart-section" aria-labelledby="asset-chart-heading">
-      <h2 id="asset-chart-heading">年末資産グラフ</h2>
+      <h2 id="asset-chart-heading">年末資産グラフ（将来予測）</h2>
       <div id="asset-chart"></div>
     </section>
 
@@ -103,7 +138,9 @@
 
   <div id="app-message" role="status" aria-live="polite"></div>
 
-  <script src="data.js"></script>
-  <script src="app.js"></script>
+  <script src="data.js?v=16p1-20261220"></script>
+  <script src="projection.js?v=16p1-20261220"></script>
+  <script src="planning-ui.js?v=16p1-20261220"></script>
+  <script src="app.js?v=16p1-20261220"></script>
 </body>
 </html>
