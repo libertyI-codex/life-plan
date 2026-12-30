@@ -26,6 +26,110 @@ function planGrid(...fields) {
   return grid;
 }
 
+// 各予定は親の年間金額の内訳。日付と金額を同じ行で編集する。
+function appendScheduleEditor(parent, label, rows = [], budget, key = "") {
+  const box = planDetails(label + "予定・分割", key ? "schedule-" + key : "");
+  box.classList.add("schedule-box");
+  const summary = box.querySelector("summary");
+  const list = createTextElement("div", "schedule-list", "");
+  const note = createTextElement("p", "list-memo", "");
+  box.append(createTextElement("p", "list-memo", "年額の内訳です。基準日と同月なら日も入力。済みの指定は基準年のみ有効です。"), list, note);
+  box.update = () => {
+    const allocated = sumFinanceItems(collectInstallments(box));
+    const difference = toNumber(budget.value) - allocated;
+    summary.textContent = label + "予定・分割（" + list.childElementCount + "件）";
+    note.className = difference < 0 ? "review-note" : "list-memo";
+    note.textContent = "予定合計 " + formatYen(allocated) + " ／ " +
+      (difference < 0 ? "年額超過 " : "未配分 ") + formatYen(Math.abs(difference));
+  };
+
+  const add = entry => {
+    const id = createId("installment");
+    const row = createTextElement("div", "schedule-entry", "");
+    const number = (field, title, max) => {
+      const fieldBox = createEventNumberField(id + "-" + field, title, field === "amount", "", entry[field]);
+      const input = fieldBox.querySelector("input");
+      input.min = "1";
+      if (max) input.max = String(max);
+      input.dataset.part = field;
+      return fieldBox;
+    };
+    const done = createCheckboxField(id + "-settled", key ? "受取済み" : "支払済み", false);
+    const checkbox = done.querySelector("input");
+    row.dataset.settledOn = entry.settledOn || "";
+    checkbox.addEventListener("input", () => {
+      row.dataset.settledOn = checkbox.checked ? getInputValue("balance-date") : "";
+    });
+    row.append(number("month", "月", 12), number("day", "日（任意）", 31), number("amount", "金額（円）"),
+      done, createTextElement("span", "installment-status", ""), planButton("予定を削除", () => {
+        row.remove();
+        markDraft(box.closest("form"));
+      }, "danger-button small-button"));
+    list.append(row);
+  };
+  rows.forEach(add);
+  box.append(planButton(label + "予定を追加", () => {
+    const left = toNumber(budget.value) - sumFinanceItems(collectInstallments(box));
+    add({ amount: left > 0 ? left : null });
+    markDraft(box.closest("form"));
+    list.lastElementChild.querySelector("input").focus();
+  }));
+  parent.append(box);
+}
+
+function readInstallment(row) {
+  const [month, day, amount] = Array.from(row.querySelectorAll("[data-part]"),
+    input => input.value === "" ? null : Number(input.value));
+  return { month, day, amount, settledOn: row.dataset.settledOn || null };
+}
+
+function collectInstallments(parent) {
+  return Array.from(parent.querySelectorAll(".schedule-entry"), readInstallment);
+}
+
+function readIncomeSchedules(income) {
+  for (const key of ["bonus", "otherIncome"]) {
+    const rows = collectInstallments(getElement("schedule-" + key));
+    if (rows.length) income[key + "Schedule"] = rows;
+    else delete income[key + "Schedule"];
+  }
+}
+
+function readRemainingFields(date) {
+  const values = { forDate: date };
+  for (const key of Object.keys(remainderLabels)) {
+    values[key] = date.endsWith("-12-31") ? 0 : optionalAmount("remaining-" + key);
+  }
+  return values;
+}
+
+// 年末資産に足していない項目を、金額と解消方法付きで知らせる。
+function reviewList(checks) {
+  const box = createTextElement("div", "review-note", "");
+  if (!checks.length) {
+    box.hidden = true;
+    return box;
+  }
+  box.append(createTextElement("strong", "", "要確認 " + checks.length + "件 · 暫定（未計上）"));
+  for (const item of checks) box.append(amountRow(item.label, item.amount));
+  if (checks.some(item => item.key !== "events")) {
+    box.append(createTextElement("p", "", "家計入力で残額か予定を指定してください。受取・支払済みなら残額は0円です。"));
+  }
+  if (checks.some(item => item.key === "events")) {
+    box.append(createTextElement("p", "", "イベント設定で予定日・支払済み・計算対象外を確認してください。"));
+  }
+  return box;
+}
+
+function showProvisionalNotice(container, result) {
+  if (!container) return;
+  container.querySelector(":scope > .provisional-note")?.remove();
+  if (result?.provisional) {
+    container.prepend(createTextElement("p", "review-note provisional-note",
+      "暫定：基準年の要確認分を除いた見込みです。"));
+  }
+}
+
 // 基準日の変更で別の日の残額を流用しない。空欄は概算、0は確認済みの0円。
 function appendBaseDateEditor(form) {
   const { baseDate, remaining } = lifePlanData.settings;
@@ -49,8 +153,13 @@ function appendBaseDateEditor(form) {
     const field = createEventNumberField("remaining-" + key, label + "（円）", false, "", remaining?.[key]);
     const input = field.querySelector("input");
     input.min = "0";
-    if (key === "bonus" || key === "annual") {
-      field.append(planButton(key === "bonus" ? "受取済み（0円）" : "支払済み（0円）", () => {
+    const source = createTextElement("span", "remaining-source", "");
+    source.id = "source-" + key;
+    input.setAttribute("aria-describedby", source.id);
+    field.append(source);
+    if (["bonus", "otherIncome", "annual"].includes(key)) {
+      const action = { bonus: "受取済み（0円）", annual: "支払済み（0円）", otherIncome: "その他収入を受取済み（0円）" };
+      field.append(planButton(action[key], () => {
         input.value = "0";
         input.dispatchEvent(new Event("input", { bubbles: true }));
       }));
@@ -61,12 +170,23 @@ function appendBaseDateEditor(form) {
   note.id = "remaining-note";
   const pending = createTextElement("p", "list-meta", "");
   pending.id = "remaining-events";
+  const review = createTextElement("div", "", "");
+  review.id = "remaining-review";
+  const previous = createTextElement("p", "list-memo", "");
+  previous.hidden = true;
   details.append(createTextElement("p", "list-memo",
-    "空欄は概算です。給与・手当・生活費は翌月から、賞与・その他収入・毎年支出は全額を見込みます。当月の残りも含めて修正し、受取済み・支払済みなら0を入力してください。"),
-    note, grid, pending);
+    "給与・手当・毎月支出は翌月からの概算です。今月分を含めた残額の手入力を優先します。空欄は自動判定、0円は確定です。"),
+    note, previous, review, grid, pending);
   date.dataset.previous = date.value;
   date.addEventListener("input", () => {
     if (date.dataset.previous === date.value) return;
+    const priorDate = date.dataset.previous;
+    const prior = Object.entries(remainderLabels).filter(([key]) => getInputValue("remaining-" + key) !== "")
+      .map(([key, label]) => label + " " + formatYen(getInputNumber("remaining-" + key)));
+    if (priorDate && prior.length && !priorDate.endsWith("-12-31")) {
+      previous.textContent = priorDate + " の手入力（再確認・未反映）：" + prior.join(" ／ ");
+      previous.hidden = false;
+    }
     date.dataset.previous = date.value;
     for (const input of grid.querySelectorAll("input")) input.value = "";
     memoInput.value = lifePlanData.balanceSnapshots.find(row => row.baseDate === date.value)?.memo || "";
@@ -102,29 +222,46 @@ function refreshProjectionInputs(items = collectFinanceItems("finance-monthly-it
   details.hidden = !date;
   const memo = getElement("snapshot-memo");
   memo.parentNode.hidden = !date;
+  for (const box of getElement("finance-form").querySelectorAll(".schedule-box")) {
+    for (const row of box.querySelectorAll(".schedule-entry")) {
+      const input = row.querySelector("input[type=checkbox]");
+      input.disabled = !date;
+      const status = date ? installmentStatus(readInstallment(row), date) : "";
+      input.checked = status === "確認済み";
+      const note = row.querySelector(".installment-status");
+      note.textContent = status === "予定" ? "基準日後" : status;
+      note.classList.toggle("needs-review", status === "要確認");
+    }
+    box.update();
+  }
   if (!date) return linkedItemId;
+
   const preview = {
-    settings: { baseDate: date },
+    settings: { baseDate: date, remaining: readRemainingFields(date) },
+    family: lifePlanData.family, events: lifePlanData.events,
     income: { salary: getInputNumber("finance-income-salary"), bonus: getInputNumber("finance-income-bonus"),
       allowance: getInputNumber("finance-income-allowance"), otherIncome: getInputNumber("finance-income-other-income") },
     expenses: { monthlyItems: items, annualItems: collectFinanceItems("finance-annual-items-list", "annual") },
     mortgage: { expenseMode: auto ? "auto" : "manual", linkedItemId }
   };
-  let estimated = false;
-  for (const [key, value] of Object.entries(estimateRemainder(preview))) {
+  readIncomeSchedules(preview.income);
+  const flow = remainingCashFlow(preview);
+  for (const [key, value] of Object.entries(flow.amounts)) {
     const input = getElement("remaining-" + key);
-    input.placeholder = "概算 " + formatYen(value);
+    input.placeholder = formatYen(value);
     input.disabled = end;
-    if (!input.value) estimated = true;
+    const source = getElement("source-" + key);
+    source.textContent = flow.sources[key] + " · " + formatYen(value);
+    source.classList.toggle("needs-review", flow.sources[key] === "要確認");
   }
   const year = Number(date.slice(0, 4));
   for (const button of details.querySelectorAll("button")) button.hidden = end;
-  const pending = lifePlanData.events.filter(event =>
-    getEventYear(event, lifePlanData) === year && isPendingEvent(event, year, date));
   getElement("remaining-events").textContent = "支払予定（イベント設定で変更）：" +
-    (pending.map(event => event.name + " " + formatYen(event.amount)).join("、") || "なし");
-  details.querySelector("summary").textContent = "年内の残り収支" + (end ? "（年末・0円）" : estimated ? "（概算を含む）" : "");
-  getElement("remaining-note").textContent = (auto ? "生活費等には連動する返済を含めません。 " : "") +
+    (flow.events.map(event => event.name + " " + formatYen(event.amount)).join("、") || "なし");
+  getElement("remaining-review").replaceChildren(reviewList(flow.checks));
+  details.querySelector("summary").textContent = "年内の残り収支" + (end ? "（年末・0円）" :
+    flow.checks.length ? "（暫定・要確認" + flow.checks.length + "件）" : flow.approximate ? "（概算を含む）" : "");
+  getElement("remaining-note").textContent = (auto ? "残り毎月支出には自動連動の返済分を含めないでください。 " : "") +
     (year > lifePlanData.settings.startYear ? "計算開始年を" + year + "年に進めます。 " : "") +
     "日付変更時は残額とローン残高・金利・返済額を再確認してください。";
   return linkedItemId;
@@ -142,7 +279,11 @@ function appendLoanEditor(form, mortgage) {
   Object.assign(day.querySelector("input"), { required: true, max: "31" });
   const card = form.lastElementChild;
   card.classList.add("loan-card");
-  card.append(planGrid(mode, linked, day), createTextElement("p", "list-memo",
+  const rounding = createSelectField("loan-interest-rounding", "利息の端数処理", [
+    { value: "legacy", label: "従来方式" },
+    { value: "floor", label: "毎月1円未満切り捨て" }
+  ], mortgage.interestRounding);
+  card.append(planGrid(mode, linked, day, rounding), createTextElement("p", "list-memo",
     "自動連動は指定した明細を除き、完済月までの実際の返済予定額を加算。手動では完済後も明細額が続きます。繰上返済はどちらでも別に控除します。"));
   for (const field of [mode, linked]) {
     field.addEventListener("change", () => {
@@ -203,16 +344,14 @@ function collectLoanRows(key) {
 
 function saveProjectionInputs(data) {
   const { settings, mortgage } = data;
+  readIncomeSchedules(data.income);
   const date = getInputValue("balance-date");
   if (date) {
     settings.baseDate = date;
     settings.baseYear = Number(date.slice(0, 4));
     settings.startYear = Math.max(settings.baseYear, settings.startYear);
     settings.endYear = Math.max(settings.startYear, settings.endYear);
-    settings.remaining = { forDate: date };
-    for (const key of Object.keys(remainderLabels)) {
-      settings.remaining[key] = date.endsWith("-12-31") ? 0 : optionalAmount("remaining-" + key);
-    }
+    settings.remaining = readRemainingFields(date);
   } else {
     delete settings.baseDate;
     delete settings.remaining;
@@ -222,6 +361,7 @@ function saveProjectionInputs(data) {
   requireValid(mortgage.expenseMode !== "auto" || linked, "自動連動で置き換える明細を選択してください");
   mortgage.linkedItemId = linked.startsWith("item:") ? linked.slice(5) : "";
   mortgage.paymentDay = getInputNumber("loan-payment-day");
+  mortgage.interestRounding = getInputValue("loan-interest-rounding");
   mortgage.rateChanges = collectLoanRows("rateChanges");
   mortgage.prepayments = collectLoanRows("prepayments");
   const memo = getElement("snapshot-memo");
@@ -248,7 +388,7 @@ function appendLoanComparison(container, withExtra) {
   if (without.insufficient && !withExtra.insufficient) warnings.add("繰上返済なしでは返済額が利息以下になる月があります。");
   for (const row of loan.prepayments) {
     const year = Number(row.month.slice(0, 4));
-    if (data.events.some(event => !event.paid && getEventYear(event, data) === year &&
+    if (data.events.some(event => isPendingEvent(event, year, data.settings.baseDate) && getEventYear(event, data) === year &&
         (row.amount === event.amount || /繰[り]?上/.test(event.name)))) {
       warnings.add(year + "年のイベントとの繰上返済の二重計上にご注意ください。");
     }
@@ -274,6 +414,7 @@ function appendLoanComparison(container, withExtra) {
       const due = installmentDate(year, Number(projection.payoff.slice(5)), loan.paymentDay);
       return (calculateAgeInYear(person.birthDate, year) - Number(due.slice(5) < person.birthDate.slice(5))) + "歳";
     };
+    showProvisionalNotice(container, lifePlanResults[0]);
     const box = createTextElement("div", "loan-comparison", "");
     for (const [label, fn] of [
       ["期間短縮型", p => p === without ? "繰上なし" : "繰上あり"],
@@ -316,7 +457,9 @@ function appendLoanComparison(container, withExtra) {
   };
   select.addEventListener("change", draw);
   draw();
-  panel.append(field, scroll);
+  const method = loan.interestRounding === "floor" ? "毎月1円未満切り捨て" : "従来方式（端数を翌月に繰越）";
+  panel.append(createTextElement("p", "list-memo",
+    "利息：" + method + "。未確定の期間は登録した金利・返済額による試算です。"), field, scroll);
   container.append(panel);
 }
 
@@ -628,11 +771,60 @@ function formatMan(yen, signed = false) {
 }
 
 function partialYearNote(row) {
+  if (!row.remaining) return "";
   const { baseDate, baseYear } = lifePlanData.settings;
-  if (!baseDate || row.year !== baseYear) return "";
-  const approximate = remainingCashFlow(lifePlanData).approximate;
-  return "基準日以降の残り収支" + (approximate ? "（概算含む）" : "") + "：" +
-    baseDate + " 終了後〜12月31日";
+  const prefix = "基準日以降の残り収支：" + baseDate + " 終了時点";
+  if (baseDate.endsWith("-12-31")) return prefix + "（年内の残り期間なし）";
+  const next = new Date(baseDate);
+  next.setUTCDate(next.getUTCDate() + 1);
+  return prefix + " ／ " + next.toISOString().slice(0, 10) + "〜" + baseYear + "-12-31" +
+    (row.remaining.approximate ? "（概算含む）" : "");
+}
+
+// 年間登録額は参考表示だけ。残り収支や翌年の開始残高には渡さない。
+function annualPlanPanel(row) {
+  const plan = row.annualPlan;
+  const panel = planDetails("年間計画（参考）", "annual-plan");
+  panel.append(createTextElement("p", "list-memo", row.year + "年1月1日〜12月31日。受取済み・支払済みを含む登録額です。実績ではなく、現在資産に加算しません。"));
+  const income = lifePlanData.income;
+  panel.append(amountRow("年間給与", income.salary ?? 0), amountRow("年間賞与", income.bonus ?? 0),
+    amountRow("年間手当", income.allowance ?? 0), amountRow("年間その他収入", income.otherIncome ?? 0),
+    amountRow("年間収入合計", plan.income, true), amountRow("年間通常支出", plan.regular),
+    amountRow("年間イベント支出", plan.eventExpenses));
+  for (const event of plan.events) {
+    const status = eventStatus(event, row.year, lifePlanData.settings.baseDate);
+    panel.append(amountRow("・" + event.name + "（" + status + "）", event.amount));
+  }
+  panel.append(amountRow("年間繰上返済", plan.prepayment), amountRow("年間支出合計", plan.total, true),
+    amountRow("年間収支", plan.balance, true));
+  if (plan.elapsed) panel.append(createTextElement("p", "list-memo",
+    "通常返済は基準日までの" + plan.elapsed + "回を登録月額で概算し、以降は返済表を使用。繰上返済は登録額です。"));
+  return panel;
+}
+
+function appendRemainingDetails(sheet, row) {
+  const flow = row.remaining;
+  const title = "年末までの見込み" + (row.provisional ? "（暫定）" : "");
+  sheet.append(createTextElement("h4", "forecast-heading", title),
+    createTextElement("p", "annual-note", partialYearNote(row)),
+    amountRow("年末資産見込み", row.endAssets, true), amountRow("年末純資産見込み", row.estimatedNetAssets),
+    amountRow("基準日時点の資産", row.startAssets), amountRow("残り収支", row.annualBalance, true),
+    amountRow("残り収入", row.annualIncome, true));
+  const field = key => {
+    const line = amountRow(remainderLabels[key], flow.amounts[key]);
+    line.firstChild.append(createTextElement("small", "remaining-source", flow.sources[key]));
+    return line;
+  };
+  for (const key of ["salary", "bonus", "allowance", "otherIncome"]) sheet.append(field(key));
+  sheet.append(amountRow("残り支出", row.totalExpenses, true), field("monthly"), field("annual"));
+  if (lifePlanData.mortgage.expenseMode === "auto") {
+    sheet.append(amountRow("住宅ローン通常返済（自動）", row.mortgageAnnualPayment));
+  }
+  sheet.append(amountRow("残り通常支出 小計", row.regularExpenses),
+    amountRow("残りイベント支出", row.eventExpenseTotal));
+  for (const event of row.events) sheet.append(amountRow("・" + event.name, event.amount));
+  sheet.append(amountRow("残り繰上返済", row.mortgagePrepayment),
+    reviewList(flow.checks), annualPlanPanel(row));
 }
 
 function renderAnnualView() {
@@ -655,15 +847,18 @@ function renderAnnualView() {
   const list = getElement("annual-list");
   const note = partialYearNote(rows[0]);
   list.replaceChildren();
+  showProvisionalNotice(list, rows[0]);
   if (note) list.append(createTextElement("p", "annual-note", note));
   const heading = createTextElement("div", "annual-grid year-heading", "");
-  for (const name of ["年", "年間収支", "年末資産", "純資産"]) heading.append(createTextElement("span", "", name));
+  for (const name of ["年", note ? "収支" : "年間収支", "年末資産", "純資産"]) heading.append(createTextElement("span", "", name));
   list.append(createTextElement("p", "annual-unit", "単位　万円"), heading);
   for (const row of rows) {
     const button = planButton("", () => openYear(row, button), "annual-grid year-line");
     button.dataset.year = row.year;
     button.setAttribute("aria-controls", "year-sheet");
-    button.append(createTextElement("strong", "", row.year));
+    const label = createTextElement("strong", "", row.year);
+    if (row.remaining) label.append(createTextElement("small", "period-label", "残り"));
+    button.append(label);
     for (const [index, amount] of [row.annualBalance, row.endAssets, row.estimatedNetAssets].entries()) {
       const cell = createTextElement("span", amount < 0 ? "loss" : index ? "" : "gain", formatMan(amount, !index));
       cell.title = formatYen(amount);
@@ -693,6 +888,7 @@ function markSelectedYear() {
 // SVGの金額軸は表示期間の実値に合わせる。操作対象とラベルは同じ座標のHTMLボタン。
 function renderForecastPlot(rows) {
   const plot = getElement("forecast-plot");
+  plot.parentElement.querySelector("h3").textContent = "年末資産の見込み" + (rows[0]?.provisional ? "（暫定）" : "");
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("viewBox", "0 0 100 100");
@@ -742,15 +938,18 @@ function openYear(row, button) {
   header.append(title);
   if (!desktop) header.append(planButton("閉じる", () => sheet.close(), "sheet-close"));
   sheet.replaceChildren(header);
-  const note = partialYearNote(row);
-  if (note) sheet.append(createTextElement("p", "annual-note", note));
-  sheet.append(amountRow("年末資産", row.endAssets, true), amountRow("純資産", row.estimatedNetAssets),
-    amountRow(note ? "基準日時点の資産" : "年初資産", row.startAssets),
-    amountRow(note ? "残り収支" : "年間収支", row.annualBalance, true),
-    amountRow("収入", row.annualIncome), amountRow("通常支出", row.regularExpenses),
-    amountRow("イベント支出", row.eventExpenseTotal));
-  for (const event of row.events) sheet.append(amountRow("・" + event.name, event.amount));
-  sheet.append(amountRow("繰上返済", row.mortgagePrepayment), amountRow("住宅ローン年末残高", row.mortgageEndBalance));
+  if (row.remaining) {
+    appendRemainingDetails(sheet, row);
+  } else {
+    showProvisionalNotice(sheet, row);
+    sheet.append(amountRow("年末資産", row.endAssets, true), amountRow("純資産", row.estimatedNetAssets),
+      amountRow("年初資産", row.startAssets), amountRow("年間収支", row.annualBalance, true),
+      amountRow("収入", row.annualIncome), amountRow("通常支出", row.regularExpenses),
+      amountRow("イベント支出", row.eventExpenseTotal));
+    for (const event of row.events) sheet.append(amountRow("・" + event.name, event.amount));
+    sheet.append(amountRow("繰上返済", row.mortgagePrepayment));
+  }
+  sheet.append(amountRow("住宅ローン年末残高", row.mortgageEndBalance));
   if (row.familyAges.length) sheet.append(createTextElement("h4", "", "家族の年齢"));
   for (const person of row.familyAges) sheet.append(amountRow(person.name, person.age == null ? "—" : person.age + "歳"));
   if (desktop) {

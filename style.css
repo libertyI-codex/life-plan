@@ -2127,3 +2127,60 @@ body:has(#finance-form[data-unsaved]):has(#finance-section:not([hidden]) #financ
   #year-sheet[open] { animation: enter-sheet 160ms ease-out; }
   @keyframes enter-sheet { from { transform: translateY(14%); opacity: .5; } }
 }
+
+/* 基準年の残額と年間計画を区別する */
+#remaining-editor .form-field { min-width: 0; }
+#remaining-editor .form-grid { align-items: start; }
+.remaining-source, .period-label {
+  display: block;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+.installment-status { align-self: center; font-size: 14px; color: var(--muted); }
+.remaining-source.needs-review, .installment-status.needs-review { color: #825413; }
+.review-note {
+  padding: 10px 12px;
+  border-left: 3px solid #b57c24;
+  border-radius: 6px;
+  color: #724507;
+  background: #fff7e6;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  margin: 10px 0;
+}
+.review-note p { margin: 6px 0 0; }
+.review-note .amount-row { padding: 3px 0; }
+.review-note .amount-row strong { flex-shrink: 0; max-width: 55%; }
+.provisional-note { grid-column: 1/-1; }
+#annual-list .provisional-note { margin: 0 10px 6px; }
+#year-sheet .forecast-heading { margin: 12px 0 0; color: var(--accent); }
+#year-sheet .annual-note { margin: 0; }
+#year-sheet .amount-row.emphasis { background: var(--soft); padding: 10px; font-size: 16px; }
+#annual-plan > summary, .schedule-box > summary { font-weight: 700; color: var(--accent); }
+#annual-plan .amount-row { font-size: 15px; }
+#annual-plan .amount-row.emphasis { background: white; }
+.schedule-box { grid-column: 1/-1; width: 100%; min-width: 0; }
+.schedule-entry {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 2fr);
+  align-items: end;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.schedule-entry .checkbox-field { min-width: 0; padding-inline: 4px; }
+.schedule-entry button { justify-self: end; }
+.schedule-entry .form-field label { font-size: 13px; }
+.schedule-entry input[type=number] { padding-inline: 4px; width: 100%; }
+.schedule-box button, #remaining-editor button { min-height: 44px; }
+#finance-form .schedule-entry .form-field { min-width: 0; margin: 0; }
+#remaining-editor .form-field button { margin-top: 6px; }
+#remaining-editor .remaining-source { margin-top: 5px; }
+@media (max-width: 480px) {
+  .schedule-entry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .schedule-entry .form-field:nth-child(3) { grid-column: 1/-1; }
+  .schedule-entry button { width: auto; grid-column: 2; grid-row: 3; }
+  .installment-status { grid-column: 1/-1; }
+  #remaining-editor .form-grid { grid-template-columns: minmax(0,1fr); }
+}

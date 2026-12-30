@@ -346,18 +346,27 @@ test("12月17日 賞与受取済み・残額0と未確認の区別", () => {
   assert.equal(two.annualIncome, 1000000);
   assert.equal(two.regularExpenses, 60000);
   d.settings.remaining.bonus = null;
+  const unknown = a.calculateLifePlan(d)[0];
+  assert.equal(unknown.annualIncome, 0);
+  assert.equal(unknown.remaining.sources.bonus, "要確認");
+  assert.equal(unknown.annualPlan.income, 1000000);
+  d.income.bonusSchedule = [{ month: 12, day: 18, amount: 1000000 }];
   assert.equal(a.calculateLifePlan(d)[0].annualIncome, 1000000);
   d.settings.baseDate = "2026-12-18";
   assert.throws(() => a.preparePlan(d), /基準日/);
 });
 
-test("支払済み・基準日以前のイベント除外、月だけなら月末、年末は残額なし", () => {
+test("支払済み・基準日以前のイベント除外、同月の日付不明は要確認、年末は残額なし", () => {
   const a = app();
   const d = plan(a, 5000000, 100000, 80000);
   anchor(d, "2026-06-15");
   d.income.bonus = 100000;
   d.events = [{ scheduledDay: 15 }, { scheduledDay: 16 }, { paid: true }, {}, { scheduledMonth: 4 }]
     .map((row,i) => ({ id: "e" + i, name: "テスト", scheduledYear: 2026, scheduledMonth: 6, amount: 200, ...row }));
+  const partial = a.preparePlan(d).results[0];
+  assert.equal(partial.eventExpenseTotal, 200);
+  assert.ok(partial.remaining.checks.some(item => item.key === "events"));
+  d.events[3].scheduledDay = 30;
   assert.equal(a.preparePlan(d).results[0].eventExpenseTotal, 400);
   anchor(d, "2026-12-31");
   const [one, two] = a.preparePlan(d).results;
@@ -586,4 +595,321 @@ test("資産構成：端数を配分し、0円なら比率を作らない", () =
     assert.deepEqual(values, original);
   }
   assert.equal(a.compositionPercentages([0, 0, 0], 0).length, 0);
+});
+
+// Ver.1.6 試作2：年額と基準日後の見込みを同じ入力で検算する。
+function decemberPlan(a) {
+  const d = plan(a, 7278000, 26500000, 80000);
+  d.income = { salary: 3240000, bonus: 3000000 };
+  d.expenses.annualItems = [
+    { id: "tax", name: "固都税", amount: 150000 },
+    { id: "car", name: "自動車税", amount: 30000 }
+  ];
+  d.events = [
+    { id: "a", name: "出産関係", scheduledYear: 2026, amount: 200000, paid: true },
+    { id: "b", name: "年度中調整", scheduledYear: 2026, amount: 6240000, excluded: true }
+  ];
+  anchor(d, "2026-12-28", { bonus: 0, annual: 0 });
+  return d;
+}
+
+test("年間登録624万円は参考のみ。受取済み、支払済みと計算対象外を区別", () => {
+  const a = app();
+  const [r, next] = a.preparePlan(decemberPlan(a)).results;
+  assert.equal(r.annualPlan.income, 6240000);
+  assert.equal(r.annualPlan.eventExpenses, 200000);
+  assert.equal(r.annualPlan.regular, 180000 + 12 * 80000);
+  assert.equal(r.annualPlan.total, r.annualPlan.regular + 200000);
+  assert.equal(r.annualPlan.balance, 6240000 - r.annualPlan.total);
+  assert.equal(r.annualIncome, 0);
+  assert.equal(r.totalExpenses, 0);
+  assert.equal(r.annualBalance, 0);
+  assert.equal(r.provisional, false);
+  assert.equal(r.endAssets, 7278000);
+  assert.equal(r.estimatedNetAssets, -19222000);
+  assert.equal(next.startAssets, 7278000);
+  assert.equal(next.annualIncome, 6240000);
+  assert.equal(next.regularExpenses, 180000 + 12 * 80000);
+});
+
+test("12月30日の支払は残りと年間計画に各1回、繰越は3万円だけ減少", () => {
+  const a = app(), d = decemberPlan(a);
+  d.events.push({ id: "c", name: "予定", scheduledYear: 2026, scheduledMonth: 12, scheduledDay: 30, amount: 30000 });
+  const [r, next] = a.preparePlan(d).results;
+  assert.equal(r.annualPlan.eventExpenses, 230000);
+  assert.equal(r.eventExpenseTotal, 30000);
+  assert.equal(r.annualBalance, -30000);
+  assert.equal(r.endAssets, 7248000);
+  assert.equal(next.startAssets, 7248000);
+});
+
+test("未指定の賞与・その他収入・年払い・当年イベントは暫定。名前で除外しない", () => {
+  const a = app(), d = decemberPlan(a);
+  anchor(d, "2026-12-28");
+  d.income.otherIncome = 1234;
+  delete d.events[0].paid;
+  delete d.events[1].excluded;
+  const [r, next] = a.preparePlan(d).results;
+  assert.equal(r.endAssets, 7278000);
+  assert.equal(r.annualPlan.eventExpenses, 6440000);
+  assert.equal(r.remaining.checks.length, 6);
+  assert.equal(r.provisional, true);
+  assert.equal(next.provisional, true);
+  assert.equal(next.startAssets, 7278000);
+  d.events[1].scheduledMonth = 12;
+  d.events[1].scheduledDay = 29;
+  assert.equal(a.calculateLifePlan(d)[0].eventExpenseTotal, 6240000);
+});
+
+test("賞与の複数回、一部受取、基準日当日・翌日、支払分割と未配分", () => {
+  const a = app(), d = plan(a);
+  anchor(d, "2026-06-15");
+  d.income.bonus = 3000000;
+  d.income.bonusSchedule = [{ month: 6, day: 15, amount: 1000000 }, { month: 6, day: 16, amount: 500000 },
+    { month: 12, amount: 1500000 }];
+  d.income.otherIncome = 20000;
+  d.income.otherIncomeSchedule = [{ amount: 10000, settledOn: "2026-06-10" }, { month: 6, amount: 10000 }];
+  d.expenses.annualItems = [{ id: "tx", amount: 180000, schedule: [
+    { month: 4, amount: 50000 }, { month: 6, amount: 20000 }, { month: 9, amount: 60000 },
+    { month: 10, amount: 30000, settledOn: "2026-06-15" }
+  ] }];
+  const [r, next] = a.preparePlan(d).results;
+  assert.equal(r.annualIncome, 2000000);
+  assert.equal(r.regularExpenses, 60000);
+  assert.equal(r.remaining.sources.bonus, "自動計算");
+  assert.equal(r.remaining.checks.length, 3);
+  assert.equal(r.annualPlan.regular, 180000);
+  assert.equal(next.annualIncome, 3020000);
+  assert.equal(next.regularExpenses, 180000);
+  Object.assign(d.settings.remaining, { bonus: 12345, annual: 0, otherIncome: 0 });
+  const confirmed = a.preparePlan(d).results[0];
+  assert.equal(confirmed.annualIncome, 12345);
+  assert.equal(confirmed.regularExpenses, 0);
+  assert.equal(confirmed.provisional, false);
+  assert.equal(confirmed.remaining.sources.annual, "手入力");
+  assert.equal(confirmed.annualPlan.income, 3020000);
+});
+
+test("翌月から給与・手当・毎月支出を概算。月内残額の上書き、基準日変更、翌年の済み解除", () => {
+  const a = app(), d = plan(a);
+  d.income = { salary: 1200000, allowance: 120000, bonus: 400000,
+    bonusSchedule: [{ month: 12, amount: 400000, settledOn: "2026-01-01" }] };
+  d.expenses.monthlyItems = [{ id: "food", amount: 1000 }];
+  anchor(d, "2026-01-01");
+  const r = a.preparePlan(d).results[0];
+  assert.equal(r.annualIncome, 1210000);
+  assert.equal(r.regularExpenses, 11000);
+  assert.equal(r.remaining.sources.salary, "概算");
+  Object.assign(d.settings.remaining, { salary: 0, monthly: 0, allowance: 1 });
+  assert.equal(a.calculateLifePlan(d)[0].annualBalance, 1);
+  d.settings.baseDate = "2026-02-01";
+  assert.equal(a.remainingCashFlow(d).income, 1100000);
+  anchor(d, "2027-01-01");
+  d.settings.baseYear = d.settings.startYear = 2027;
+  assert.equal(a.preparePlan(d).results[0].annualIncome, 1610000);
+});
+
+test("12月31日は未設定を含め残りゼロ。年額や翌年は消さない", () => {
+  const a = app(), d = decemberPlan(a);
+  anchor(d, "2026-12-31");
+  d.events[0].paid = false;
+  const [r, next] = a.preparePlan(d).results;
+  assert.equal(r.totalExpenses, 0);
+  assert.equal(r.annualIncome, 0);
+  assert.equal(r.provisional, false);
+  assert.equal(r.annualPlan.income, 6240000);
+  assert.equal(r.annualPlan.eventExpenses, 200000);
+  assert.equal(next.startAssets, 7278000);
+});
+
+test("ローンの基準日後の通常・繰上返済と手入力した生活費は各1回のみ", () => {
+  const a = app(), d = decemberPlan(a);
+  d.mortgage.paymentDay = 29;
+  d.mortgage.linkedItemId = "loan";
+  d.expenses.monthlyItems = [{ id: "loan", amount: 80000 }, { id: "food", amount: 10000 }];
+  d.mortgage.prepayments = [{ id: "p", month: "2026-12", amount: 100000 }];
+  d.settings.remaining.monthly = 3000;
+  const r = a.preparePlan(d).results[0];
+  assert.equal(r.regularExpenses, 83000);
+  assert.equal(r.mortgagePrepayment, 100000);
+  assert.equal(r.annualBalance, -183000);
+  assert.equal(r.annualPlan.prepayment, 100000);
+  assert.equal(r.annualPlan.regular, 90000 * 12 + 180000);
+  d.mortgage.paymentDay = 28;
+  assert.equal(a.preparePlan(d).results[0].annualBalance, -3000);
+});
+
+test("不正な支払予定・年額超過・対象外フラグを拒否", () => {
+  const a = app(), d = decemberPlan(a);
+  for (const bad of [null, {}, { amount: 0 }, { amount: -1 }, { amount: 1, month: 13 },
+    { amount: 1, day: 2 }, { amount: 1, month: 2, day: 30 }, { amount: 1, settledOn: "不明" },
+    { amount: 3000001 }]) {
+    d.income.bonusSchedule = [bad];
+    assert.throws(() => a.preparePlan(d));
+  }
+  delete d.income.bonusSchedule;
+  d.expenses.annualItems[0].schedule = [{ amount: 100000 }, { amount: 50001 }];
+  assert.throws(() => a.preparePlan(d), /年額/);
+  delete d.expenses.annualItems[0].schedule;
+  d.events[0].excluded = "false";
+  assert.throws(() => a.preparePlan(d), /対象外/);
+});
+
+test("旧JSONの読込だけでは上書きせず、予定・対象外の保存、復元、再取込", () => {
+  const raw = JSON.stringify(example()), a = app(new Map([[KEY, raw]]));
+  assert.equal(a.store.get(KEY), raw);
+  assert.equal(a.calculateLifePlan(a.data())[0].endAssets, 6200000);
+  a.saveChange("予定設定", "完了", d => {
+    anchor(d, "2026-10-01");
+    d.income.bonus = 80000;
+    d.income.bonusSchedule = [{ month: 12, amount: 80000 }];
+    d.expenses.annualItems[0].schedule = [{ month: 5, amount: 200000 }];
+    d.events[0].excluded = true;
+  });
+  const updated = JSON.parse(a.store.get(KEY));
+  assert.equal(updated.events[0].excluded, true);
+  assert.equal(a.preparePlan(updated).results[0].remaining.amounts.bonus, 80000);
+  const original = JSON.parse(a.store.get(HISTORY))[0].data;
+  a.replacePlan(original, "復元", "完了");
+  assert.equal(a.calculateLifePlan(a.data())[0].endAssets, 6200000);
+  a.replacePlan(updated, "再取込", "完了");
+  assert.equal(a.data().expenses.annualItems[0].schedule[0].month, 5);
+  assert.equal(a.data().events[0].excluded, true);
+});
+
+// Ver.1.6 試作3：全て架空の条件。正解表は計算関数から生成しない。
+test("毎月切り捨て：年をまたぐ金利変更と6か月の元金・利息・残高", () => {
+  const a = app(), d = plan(a, 5000000, 3210987, 41000);
+  anchor(d, "2026-12-16");
+  Object.assign(d.mortgage, { interestRounding: "floor", annualInterestRate: 0.5, paymentDay: 15,
+    rateChanges: [{ id: "r", month: "2027-01", rate: 2.45 }] });
+  const [base, next] = a.projectMortgage(d).years;
+  assert.equal(base.months.length, 0);
+  assert.equal(base.mortgageEndBalance, 3210987);
+  const half = next.months.slice(0, 6);
+  assert.equal(half[0].date, "2027-01-15");
+  assert.ok(half.every(m => m.rate === 2.45 && m.payment === 41000));
+  assert.deepEqual(Array.from(half, m => [m.principal, m.interest, m.balance]), [
+    [34445, 6555, 3176542], [34515, 6485, 3142027], [34586, 6414, 3107441],
+    [34656, 6344, 3072785], [34727, 6273, 3038058], [34798, 6202, 3003260]
+  ]);
+  assert.equal(half.reduce((s, m) => s + m.interest, 0), 38273);
+  assert.equal(half.reduce((s, m) => s + m.principal, 0), 207727);
+});
+
+test("毎月切り捨て：整数境界の1円差、小数金利と指数表記", () => {
+  const a = app(), d = plan(a, 5000000, 120000, 5000);
+  for (const [rate, balance, expected] of [
+    [0.29, 120000, 29], [0.29, 119999, 28], [0.29, 120001, 29], [0.12345, 120000000, 12345],
+    [1e-7, 12000000000, 1], [0, 1, 0], [100, 120, 10]
+  ]) {
+    Object.assign(d.mortgage, { currentBalance: balance, annualInterestRate: rate, interestRounding: "floor" });
+    assert.equal(a.projectMortgage(d).years[0].months[0].interest, expected);
+  }
+});
+
+test("基準日翌日の返済を含み、当日までの返済と繰上を含まない。変更後も履歴は不変", () => {
+  const a = app(), d = plan(a, 3000000, 1000000, 20000);
+  Object.assign(d.mortgage, { interestRounding: "floor", annualInterestRate: 0.9, paymentDay: 8,
+    prepayments: [{ id: "extra", month: "2026-12", amount: 50000 }] });
+  anchor(d, "2026-12-07");
+  a.writeSnapshot(d, { ...a.snapshotInputs(d), memo: "過去の記録" });
+  const saved = JSON.stringify(d.balanceSnapshots);
+  const [dec, jan] = a.preparePlan(d).results;
+  assert.equal(dec.regularExpenses, 20000);
+  assert.equal(dec.mortgagePrepayment, 50000);
+  assert.equal(dec.mortgageEndBalance, 930750);
+  d.mortgage.currentBalance = d.assets.liabilities = dec.mortgageEndBalance;
+  d.assets.cashAccounts[0].amount = dec.endAssets;
+  for (const date of ["2026-12-08", "2026-12-09", "2026-12-31"]) {
+    anchor(d, date);
+    const [base, next] = a.preparePlan(d).results;
+    assert.equal(base.totalExpenses, 0);
+    assert.equal(base.mortgageEndBalance, dec.mortgageEndBalance);
+    assert.equal(next.mortgageEndBalance, jan.mortgageEndBalance);
+    assert.equal(next.endAssets, jan.endAssets);
+    assert.equal(a.projectMortgage(d).years[1].months[0].date, "2027-01-08");
+  }
+  assert.equal(JSON.stringify(d.balanceSnapshots), saved);
+});
+
+test("切り捨てと自動連動：年計・通常支出・純資産、返済額変更、繰上ありなしの比較", () => {
+  const a = app(), d = plan(a, 6000000, 2100000, 30000);
+  d.expenses.monthlyItems = [{ id: "old", amount: 90000 }, { id: "living", amount: 1234 }];
+  Object.assign(d.mortgage, { interestRounding: "floor", annualInterestRate: 1.125, linkedItemId: "old",
+    rateChanges: [{ id: "r1", month: "2026-03", rate: 1.52 },
+      { id: "r2", month: "2026-04", rate: 1.525, payment: 35000 }],
+    prepayments: [{ id: "p", month: "2026-06", amount: 400000 }] });
+  anchor(d, "2026-01-31", { monthly: 321 });
+  const p = a.projectMortgage(d);
+  const before = a.projectMortgage(d, { withoutPrepayments: true });
+  assert.ok(p.totalInterest < before.totalInterest);
+  assert.ok(p.payoff < before.payoff);
+  const first = p.years[0].months;
+  assert.equal(first[1].payment, 30000);
+  assert.equal(first[1].rate, 1.52);
+  assert.equal(first[2].payment, 35000);
+  assert.equal(first[2].rate, 1.525);
+  const rows = a.preparePlan(d).results;
+  for (const [i, r] of rows.entries()) {
+    const sum = field => p.years[i].months.reduce((s, m) => s + m[field], 0);
+    const living = i ? 1234 * 12 : 321;
+    assert.equal(r.mortgageAnnualPayment, sum("payment"));
+    assert.equal(r.mortgageAnnualPrincipal, sum("principal"));
+    assert.equal(r.mortgageAnnualInterest, sum("interest"));
+    assert.equal(sum("payment"), sum("principal") + sum("interest"));
+    assert.equal(r.mortgageEndBalance, r.mortgageStartBalance - sum("principal") - sum("prepayment"));
+    assert.equal(r.regularExpenses, living + sum("payment"));
+    assert.equal(r.endAssets, r.startAssets - r.regularExpenses - sum("prepayment"));
+    assert.equal(r.estimatedNetAssets, r.startAssets - r.mortgageStartBalance - living - sum("interest"));
+  }
+  d.mortgage.expenseMode = "manual";
+  assert.equal(a.calculateLifePlan(d)[1].regularExpenses, (90000 + 1234) * 12);
+});
+
+test("毎月切り捨て：金利ゼロおよび利息付き最終月は必要額のみ。完済後は返済停止", () => {
+  const a = app(), d = plan(a, 500000, 100000, 80000);
+  d.mortgage.interestRounding = "floor";
+  for (const [rate, last] of [[0, 20000], [1.2, 20120]]) {
+    d.mortgage.annualInterestRate = rate;
+    const p = a.projectMortgage(d);
+    assert.equal(p.payoff, "2026-02");
+    assert.deepEqual(Array.from(p.years[0].months, m => m.payment), [80000, last]);
+    assert.equal(p.years[0].mortgageEndBalance, 0);
+    const [first, second] = a.preparePlan(d).results;
+    assert.equal(first.regularExpenses, 80000 + last);
+    assert.equal(second.regularExpenses, 0);
+    assert.equal(second.mortgageAnnualInterest, 0);
+  }
+});
+
+test("旧JSONは従来方式、方式変更だけでは履歴を作らない。保存・再読込・退避復元・不正値の拒否", () => {
+  const original = plan(app(), 500000, 100001, 5000);
+  delete original.mortgage.interestRounding;
+  original.mortgage.annualInterestRate = 1.2;
+  anchor(original, "2026-03-01");
+  const raw = JSON.stringify(original), store = new Map([[KEY, raw]]);
+  const a = app(store);
+  assert.equal(store.get(KEY), raw);
+  assert.equal(a.data().mortgage.interestRounding, "legacy");
+  const legacy = a.projectMortgage(a.data()).years[0].months[0].interest;
+  assert.ok(legacy > 100 && legacy < 101);
+  assert.ok(a.saveChange("切替前", "保存", d => {
+    const prev = structuredClone(d);
+    d.mortgage.interestRounding = "floor";
+    a.recordAssetChange(d, prev, "");
+  }));
+  const reload = app(store);
+  assert.equal(reload.data().balanceSnapshots.length, 0);
+  assert.equal(reload.projectMortgage(reload.data()).years[0].months[0].interest, 100);
+  const exported = JSON.parse(reload.backupText());
+  assert.ok(reload.replacePlan(JSON.parse(store.get(HISTORY))[0].data, "復元", "完了"));
+  assert.equal(reload.projectMortgage(reload.data()).years[0].months[0].interest, legacy);
+  assert.ok(reload.replacePlan(exported, "再取込", "完了"));
+  assert.equal(reload.data().mortgage.interestRounding, "floor");
+  const before = store.get(KEY);
+  exported.mortgage.interestRounding = "invalid";
+  assert.equal(reload.replacePlan(exported, "取込", "完了"), false);
+  assert.match(reload.notice(), /端数処理/);
+  assert.equal(store.get(KEY), before);
 });

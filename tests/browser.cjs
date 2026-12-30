@@ -168,6 +168,152 @@ async function check(browser, width) {
     assert.deepEqual(await page.locator(".year-point strong").allTextContents(),
       await page.locator(".year-line > :nth-child(3)").allTextContents());
   };
+  const checkCutoff = async () => {
+    const fake = {
+      settings: { startYear: 2026, endYear: 2056, baseYear: 2026, baseDate: "2026-12-28" },
+      family: [],
+      events: [{ id: "e", name: "出産関係", amount: 200000, scheduledYear: 2026 },
+        { id: "a", name: "年度中調整", amount: 6240000, scheduledYear: 2026 }],
+      assets: { cash: 7278000, liabilities: 26500000, otherLiabilities: 0 },
+      income: { salary: 3240000, bonus: 3000000 },
+      expenses: { monthlyItems: [], annualItems: [{ id: "x", name: "固都税", amount: 150000 },
+        { id: "y", name: "自動車税", amount: 30000 }] },
+      mortgage: { currentBalance: 26500000, monthlyPayment: 80000, annualInterestRate: 1, expenseMode: "auto", paymentDay: 27 }
+    };
+    await upload(JSON.stringify(fake));
+    await page.selectOption("#year-period", "2026");
+    await assertFit();
+    const openYear = async () => {
+      await page.locator(".year-line").first().click();
+      await surface();
+      return page.textContent("#year-sheet");
+    };
+    const closeYear = async () => {
+      if (width < 1000) await page.click(".sheet-close");
+    };
+    assert.match(await openYear(), /暫定.*2026-12-29.*7,278,000円.*要確認 5件/);
+    await page.click("#annual-plan summary");
+    assert.match(await page.innerText("#annual-plan"), /6,240,000円/);
+    await closeYear();
+    for (const [name, flag] of [["年度中調整", "excluded"], ["出産関係", "paid"]]) {
+      await page.locator("#event-list article").filter({ hasText: name }).getByText("編集").click();
+      await page.check("#event-" + flag);
+      await submit("event-form");
+      assert.equal(JSON.parse(await read()).events.find(e => e.name === name)[flag], true);
+    }
+    await tab("finance");
+    await group("income");
+    await page.click("#schedule-bonus summary");
+    await page.click("#schedule-bonus > button");
+    await page.fill("#schedule-bonus [data-part=month]", "12");
+    await page.check("#schedule-bonus input[type=checkbox]");
+    await surface();
+    assert.equal(await page.textContent("#schedule-bonus .installment-status"), "確認済み");
+    await group("annual");
+    const tax = page.locator("#finance-annual-items-list .schedule-box").first();
+    await tax.locator("summary").click();
+    await tax.locator(":scope > button").click();
+    await tax.locator("[data-part=month]").fill("5");
+    await surface();
+    await page.click("#remaining-editor summary");
+    assert.match(await page.textContent("#source-annual"), /要確認/);
+    await page.getByRole("button", { name: "支払済み（0円）", exact: true }).click();
+    assert.match(await page.textContent("#source-annual"), /手入力/);
+    await submit("finance-form");
+    const saved = JSON.parse(await read());
+    assert.equal(saved.income.bonusSchedule[0].settledOn, "2026-12-28");
+    assert.equal(saved.expenses.annualItems[0].schedule[0].month, 5);
+    assert.equal(saved.settings.remaining.annual, 0);
+    await page.reload();
+    await tab("life-plan");
+    await mode("annual");
+    await page.selectOption("#year-period", "2026");
+    assert.deepEqual(JSON.parse(await read()), saved);
+    const sheet = await openYear();
+    assert.doesNotMatch(sheet, /暫定|年度中調整/);
+    assert.match(sheet, /年末資産見込み7,278,000円.*19,222,000円.*残り収支0円/);
+    assert.match(sheet, /年間収入合計6,240,000円.*年間イベント支出200,000円.*出産関係（支払済み）/);
+    await closeYear();
+    await assertFit();
+    await detailMode();
+    const consistent = await page.evaluate(() => {
+      const index = [...document.querySelectorAll("#life-plan-table th")].findIndex(th => th.textContent === "年末資産");
+      const rows = [...document.querySelectorAll("#life-plan-table-body tr")];
+      const chart = document.querySelectorAll("#asset-chart .chart-value");
+      return lifePlanResults[1].startAssets === 7278000 &&
+        lifePlanResults.every((r, i) => chart[i].textContent === formatYen(r.endAssets) &&
+          rows[i].cells[index].textContent === formatYenForTable(r.endAssets)) &&
+        document.getElementById("dashboard-final-assets").textContent === formatYen(lifePlanResults.at(-1).endAssets);
+    });
+    assert.ok(consistent);
+    await page.click("#show-backup-text-button");
+    const backup = await page.inputValue("#backup-json-text");
+    assert.deepEqual(JSON.parse(backup), saved);
+    await page.fill("#event-name", "追加支出");
+    await page.fill("#event-scheduled-year", "2026");
+    await page.fill("#event-month", "12");
+    await page.fill("#event-day", "30");
+    await page.fill("#event-amount", "30000");
+    await submit("event-form");
+    await mode("annual");
+    assert.match(await openYear(), /年末資産見込み7,248,000円.*残り収支-30,000円/);
+    await closeYear();
+    await upload(backup);
+    assert.deepEqual(JSON.parse(await read()), saved);
+    await tab("finance");
+    await page.fill("#balance-date", "2027-01-01");
+    assert.equal(await page.inputValue("#remaining-annual"), "");
+    assert.equal(await page.isChecked("#schedule-bonus input[type=checkbox]"), false);
+    assert.match(await page.textContent("#source-bonus"), /自動計算.*3,000,000円/);
+    await surface();
+  };
+  // 架空の残高・返済条件。旧形式から端数処理だけを切り替えて再読込する。
+  const checkInterest = async () => {
+    const fake = {
+      settings: { startYear: 2026, endYear: 2056, baseYear: 2026, baseDate: "2026-12-31" },
+      family: [], events: [], income: { salary: 0 },
+      assets: { cash: 5000000, liabilities: 3210987, otherLiabilities: 0 },
+      expenses: { monthlyItems: [{ id: "loan", name: "住居", amount: 41000 }], annualItems: [] },
+      mortgage: { currentBalance: 3210987, annualInterestRate: 0.5, monthlyPayment: 41000,
+        expenseMode: "auto", paymentDay: 15, linkedItemId: "loan", rateChanges: [
+          { id: "rate", month: "2027-01", rate: 2.45, payment: null, memo: "変更" }
+        ] }
+    };
+    await upload(JSON.stringify(fake));
+    await tab("finance");
+    await group("loan");
+    const option = "#loan-interest-rounding";
+    assert.equal(await page.inputValue(option), "legacy");
+    await page.selectOption(option, "floor");
+    await surface();
+    await tab("life-plan");
+    await tab("finance");
+    assert.equal(await page.inputValue(option), "floor");
+    await submit("finance-form");
+    const saved = JSON.parse(await read());
+    assert.equal(saved.mortgage.interestRounding, "floor");
+    assert.deepEqual(saved.mortgage.rateChanges, fake.mortgage.rateChanges);
+    assert.deepEqual(saved.balanceSnapshots, []);
+    await page.reload();
+    assert.equal(await page.inputValue(option), "floor");
+    await page.click("#installments summary");
+    assert.equal(await page.inputValue("#installment-year"), "2027");
+    const rows = page.locator("#installments tbody tr");
+    assert.deepEqual(await rows.first().locator("td").allTextContents(),
+      ["2027-01-15", "3,210,987円", "2.45%", "41,000円", "6,555円", "34,445円", "0円", "3,176,542円"]);
+    assert.equal(await rows.nth(5).locator("td").last().textContent(), "3,003,260円");
+    await surface();
+    const download = page.waitForEvent("download");
+    await page.click("#export-json-button");
+    const json = fs.readFileSync(await (await download).path(), "utf8");
+    assert.deepEqual(JSON.parse(json), saved);
+    await page.locator(".backup-history-row button").first().click();
+    assert.equal(await page.inputValue(option), "legacy");
+    await upload(json);
+    assert.equal(await page.inputValue(option), "floor");
+    assert.deepEqual(JSON.parse(await read()), saved);
+    await surface();
+  };
   const upload = async json => {
     await page.evaluate(() => document.getElementById("app-message").textContent = "");
     await page.setInputFiles("#import-json-input", {
@@ -367,7 +513,7 @@ async function check(browser, width) {
     assert.deepEqual(await page.locator("main > section").evaluateAll(nodes => nodes.slice(0, 4).map(n => n.id)),
       ["life-plan-section", "finance-section", "history-section", "nisa-section"]);
     await page.fill("#balance-date", "2026-06-30");
-    await page.getByRole("button", { name: "受取済み（0円）" }).click();
+    await page.getByRole("button", { name: "受取済み（0円）", exact: true }).click();
     await group("loan");
     await page.selectOption("#loan-expense-mode", "auto");
     const mortgageId = await page.locator("#loan-linked-item option").filter({ hasText: "住宅ローン" }).first().getAttribute("value");
@@ -476,7 +622,9 @@ async function check(browser, width) {
     await surface();
     await checkDeposit();
     await extremes();
-    console.log(width + "px OK: sections, forms, quota, debt, CSV, JSON, tabs, recovery, no overflow");
+    await checkInterest();
+    await checkCutoff();
+    console.log(width + "px OK: sections, forms, quota, debt, CSV, JSON, tabs, recovery, cutoff, mortgage rounding, no overflow");
   } catch (error) {
     console.error(width, errors, await status(), error);
     throw error;

@@ -246,7 +246,7 @@ function createFinanceItem(id, name, amount, memo) {
 }
 
 // 保存済みの内訳配列を安全な形に整え、なければ移行用の初期行を使います。
-function normalizeFinanceItems(items, fallbackItems) {
+function normalizeFinanceItems(items, fallbackItems, withSchedule = false) {
   const sourceItems = Array.isArray(items) ? items : fallbackItems;
 
   return (Array.isArray(sourceItems) ? sourceItems : [])
@@ -255,12 +255,14 @@ function normalizeFinanceItems(items, fallbackItems) {
         return null;
       }
 
-      return createFinanceItem(
+      const normalized = createFinanceItem(
         item.id || createId("finance_item"),
         item.name || `項目${index + 1}`,
         item.amount,
         item.memo || ""
       );
+      if (withSchedule && item.schedule) normalized.schedule = cloneData(item.schedule);
+      return normalized;
     })
     .filter(Boolean);
 }
@@ -579,7 +581,7 @@ function ensureDataShape(data) {
   );
   shapedData.expenses.annualItems = normalizeFinanceItems(
     shapedData.expenses.annualItems,
-    getDefaultAnnualExpenseItems()
+    getDefaultAnnualExpenseItems(), true
   );
   syncLegacyFinanceFields(shapedData);
 
@@ -649,6 +651,7 @@ function ensureDataShape(data) {
   loan.expenseMode ??= "manual";
   loan.linkedItemId ??= "";
   loan.paymentDay ??= 27;
+  loan.interestRounding ??= "legacy";
   loan.rateChanges ??= [];
   loan.prepayments ??= [];
   return shapedData;
@@ -972,7 +975,7 @@ function restoreDrafts(drafts) {
     if (!fresh || fresh === draft) continue;
     // 家族の追加・改名だけは新しい選択肢を反映し、選択中のIDを維持します。
     for (const select of draft.querySelectorAll("select")) {
-      if (select.id === "loan-linked-item" || select.id === "loan-expense-mode") continue;
+      if (select.id === "loan-linked-item" || select.id === "loan-expense-mode" || select.id === "loan-interest-rounding") continue;
       const updated = getElement(select.id);
       if (!updated) continue;
       const selected = select.value;
@@ -1504,10 +1507,10 @@ function calculateAnnualIncome(data, year) {
 }
 
 // 通常の年間支出を計算します。
-function calculateAnnualRegularExpenses(data, loanYear, year = data.settings.baseYear) {
+function calculateAnnualRegularExpenses(data, loanYear, year = data.settings.baseYear, remainder = null) {
   const partial = data.settings.baseDate && year === data.settings.baseYear;
-  const budget = partial ? remainingCashFlow(data).expenses
-    : monthlyBudget(data) * 12 + calculateAnnualExpenseItemTotal(data);
+  const budget = partial ? (remainder || remainingCashFlow(data)).expenses
+    : annualBudget(data);
   if (data.mortgage?.expenseMode !== "auto") return budget;
   const schedule = loanYear || calculateMortgageSchedule(data).find(row => row.year === year);
   return budget + (schedule?.mortgageAnnualPayment ?? 0);
@@ -1743,17 +1746,13 @@ function calculateLifePlan(data, loanYears) {
       };
     });
 
-    const yearEvents = events.filter(function (event) {
-      return getEventYear(event, data) === year && isPendingEvent(event, year, data.settings.baseDate);
-    });
-
-    const eventExpenseTotal = yearEvents.reduce(function (total, event) {
-      return total + toNumber(event.amount);
-    }, 0);
-
+    const partial = year === baseYear ? remainder : null;
+    const yearEvents = partial ? partial.events : events.filter(event =>
+      getEventYear(event, data) === year && isPendingEvent(event, year, data.settings.baseDate));
+    const eventExpenseTotal = sumFinanceItems(yearEvents);
     const mortgageInfo = mortgageSchedule[year - projectionStartYear];
-    const annualIncome = remainder && year === baseYear ? remainder.income : calculateAnnualIncome(data, year);
-    const regularExpenses = calculateAnnualRegularExpenses(data, mortgageInfo, year);
+    const annualIncome = partial ? partial.income : calculateAnnualIncome(data, year);
+    const regularExpenses = calculateAnnualRegularExpenses(data, mortgageInfo, year, partial);
     // 通常返済は通常支出内。繰上返済はここだけで控除する。
     const totalExpenses = regularExpenses + eventExpenseTotal + mortgageInfo.mortgagePrepayment;
     const annualBalance = annualIncome - totalExpenses;
@@ -1763,6 +1762,10 @@ function calculateLifePlan(data, loanYears) {
     if (year >= startYear) {
       results.push({
         year: year,
+        // 参考計画は内訳表示にのみ使用。未確認の影響は翌年以降の繰越にも残る。
+        provisional: Boolean(remainder?.checks.length),
+        remaining: partial,
+        annualPlan: partial ? annualReference(data, mortgageInfo) : null,
         familyAges: familyAges,
         events: yearEvents.map(function (event) {
           return cloneData(event);
@@ -1814,7 +1817,7 @@ function renderDashboard() {
   });
   const events = Array.isArray(lifePlanData.events) ? lifePlanData.events : [];
   const largeEventCount = events.filter(function (event) {
-    return toNumber(event.amount) >= 1000000;
+    return !event.excluded && toNumber(event.amount) >= 1000000;
   }).length;
 
   setElementText("dashboard-total-assets", formatYen(totalAssets), totalAssets < 0);
@@ -1835,6 +1838,7 @@ function renderDashboard() {
   setElementText("dashboard-final-mortgage-balance", formatYen(finalMortgageBalance), false);
   setElementText("dashboard-mortgage-payoff-year", payoffLabel(projection), false);
   setElementText("dashboard-final-net-assets", formatYen(finalEstimatedNetAssets), finalEstimatedNetAssets < 0);
+  showProvisionalNotice(getDashboardGrid(), finalResult);
 }
 
 // 家族一覧をカード形式で表示します。
@@ -2013,11 +2017,10 @@ function renderEventList() {
         )} / 対象者: ${targetName}`
       )
     );
-    if (event.scheduledMonth || event.paid) {
-      card.appendChild(createTextElement("p", "list-meta",
-        (event.scheduledMonth ? event.scheduledMonth + "月" + (event.scheduledDay ? event.scheduledDay + "日" : "") : "") +
-        (event.paid ? " 支払済み" : "")));
-    }
+    const status = eventStatus(event, eventYear, lifePlanData.settings.baseDate);
+    const dateLabel = event.scheduledMonth ? event.scheduledMonth + "月" +
+      (event.scheduledDay ? event.scheduledDay + "日" : "") + " · " : "";
+    card.appendChild(createTextElement("p", status === "要確認" ? "review-note" : "list-meta", dateLabel + status));
     card.appendChild(createTextElement("p", "list-memo", `メモ: ${event.memo || "-"}`));
 
     buttonRow.className = "button-row event-action-row";
@@ -2418,9 +2421,9 @@ function renderTableDisplaySettings() {
   settingsArea.appendChild(disclosure);
   const { baseDate } = lifePlanData.settings;
   if (baseDate) {
-    const remaining = remainingCashFlow(lifePlanData);
-    settingsArea.append(createTextElement("p", "list-meta", baseDate + " 終了時点からの予測。年内の収支" +
-      (remaining.approximate ? "（概算を含む）" : "") + "は翌日以降のみ。"));
+    const first = lifePlanResults[0];
+    if (first?.remaining) settingsArea.append(createTextElement("p", "list-meta", partialYearNote(first)));
+    showProvisionalNotice(settingsArea, first);
   }
   settingsArea.appendChild(createTextElement(
     "p",
@@ -2447,18 +2450,23 @@ function renderFinanceSummaries() {
   const annualExpenseTotal = calculateAnnualExpenseItemTotal(lifePlanData);
   renderAssetComposition(lifePlanData);
 
-  renderSummaryCard("income-summary", "年間収入", [
+  const first = lifePlanResults[0];
+  const partial = lifePlanData.settings.baseDate ? first?.remaining || remainingCashFlow(lifePlanData) : null;
+  const pending = partial?.checks.length ? "（暫定）" : "";
+  renderSummaryCard("income-summary", "収入", [
+    ...(partial ? [{ label: "基準年の残り収入" + pending, value: formatYen(partial.income), emphasis: true }] : []),
     {
-      label: "合計",
-      value: formatYen(calculateAnnualIncome(lifePlanData, lifePlanData.settings && lifePlanData.settings.startYear)),
-      emphasis: true
+      label: "年間計画",
+      value: formatYen(calculateAnnualIncome(lifePlanData)),
+      emphasis: !partial
     },
     { label: "手取り年収", value: formatYen(income.salary) },
     { label: "賞与・手当等", value: formatYen(toNumber(income.bonus) + toNumber(income.allowance) + toNumber(income.otherIncome)) }
   ]);
 
   renderSummaryCard("expense-summary", "通常支出", [
-    { label: lifePlanData.settings.baseDate ? "基準年の残額" : "年間合計", value: formatYen(calculateAnnualRegularExpenses(lifePlanData)), emphasis: true },
+    { label: partial ? "基準年の残額" + pending : "年間合計",
+      value: formatYen(first?.remaining ? first.regularExpenses : calculateAnnualRegularExpenses(lifePlanData)), emphasis: true },
     { label: auto ? "毎月（返済別）" : "毎月合計", value: formatYen(monthlyExpenseTotal) },
     { label: "毎年合計", value: formatYen(annualExpenseTotal) }
   ]);
@@ -2555,7 +2563,6 @@ function appendFinanceItemEditorRow(list, item, prefix) {
   row.appendChild(createFinanceItemField("text", "finance-item-name", safeItem.name, "項目名"));
   row.appendChild(createFinanceItemField("number", "finance-item-amount", safeItem.amount, "金額（円）"));
   row.appendChild(createFinanceItemField("text", "finance-item-memo", safeItem.memo, "メモ"));
-
   deleteButton.type = "button";
   deleteButton.className = "danger-button finance-item-delete-button";
   deleteButton.textContent = "削除";
@@ -2565,6 +2572,9 @@ function appendFinanceItemEditorRow(list, item, prefix) {
     markDraft(form);
   });
   row.appendChild(deleteButton);
+  if (prefix === "annual") {
+    appendScheduleEditor(row, "支払", safeItem.schedule, row.querySelector(".finance-item-amount"));
+  }
 
   list.appendChild(row);
 }
@@ -2640,11 +2650,11 @@ function collectFinanceItems(listId, prefix) {
       const amount = toNumber(amountInput && amountInput.value);
       const memo = String((memoInput && memoInput.value) || "").trim();
 
-      if (!name && amount === 0 && !memo) {
-        return null;
-      }
-
-      return createFinanceItem(row.dataset.itemId || createId(prefix), name || "未設定項目", amount, memo);
+      const schedule = prefix === "annual" ? collectInstallments(row) : [];
+      if (!name && amount === 0 && !memo && !schedule.length) return null;
+      const item = createFinanceItem(row.dataset.itemId || createId(prefix), name || "未設定項目", amount, memo);
+      if (schedule.length) item.schedule = schedule;
+      return item;
     })
     .filter(Boolean);
 }
@@ -2977,8 +2987,14 @@ function renderEventForm() {
     })
   );
   grid.appendChild(createEventNumberField("event-month", "予定月（任意）", false, "1〜12", editingEvent?.scheduledMonth));
-  grid.appendChild(createEventNumberField("event-day", "予定日（任意）", false, "月のみなら月末", editingEvent?.scheduledDay));
-  grid.appendChild(createCheckboxField("event-paid", "支払済み（予測に含めない）", Boolean(editingEvent?.paid)));
+  grid.appendChild(createEventNumberField("event-day", "予定日（任意）", false, "基準日と同月なら日も指定", editingEvent?.scheduledDay));
+  const paid = createCheckboxField("event-paid", "支払済み（年間計画には残す）", Boolean(editingEvent?.paid));
+  const excluded = createCheckboxField("event-excluded", "調整用・計算対象外", Boolean(editingEvent?.excluded));
+  // 対象外を解除した場合に、以前の支払状態を取り戻せるようにする。
+  const syncStatus = () => { paid.querySelector("input").disabled = excluded.querySelector("input").checked; };
+  excluded.addEventListener("change", syncStatus);
+  syncStatus();
+  grid.append(paid, excluded);
 
   form.id = "event-form";
   form.addEventListener("submit", handleEventFormSubmit);
@@ -3065,6 +3081,7 @@ function handleEventFormSubmit(event) {
     scheduledMonth: optionalAmount("event-month"),
     scheduledDay: optionalAmount("event-day"),
     paid: getElement("event-paid").checked,
+    excluded: getElement("event-excluded").checked,
     amount: amount,
     category: category,
     memo: memo
@@ -3164,7 +3181,11 @@ function renderFinanceForm() {
     { id: "finance-income-allowance", label: "手当", value: income.allowance },
     { id: "finance-income-other-income", label: "その他収入", value: income.otherIncome }
   ]);
-
+  const incomeCard = form.lastElementChild;
+  for (const [key, label] of [["bonus", "賞与"], ["otherIncome", "その他収入"]]) {
+    const input = incomeCard.querySelector(key === "bonus" ? "#finance-income-bonus" : "#finance-income-other-income");
+    appendScheduleEditor(incomeCard, label + "受取", income[key + "Schedule"], input, key);
+  }
   appendFinanceItemEditorSection(form, {
     title: "毎月支出",
     listId: "finance-monthly-items-list",
@@ -4381,7 +4402,7 @@ function renderLifePlanTableHeader(table, family) {
   }
 
   if (isTableColumnVisible("income")) {
-    appendTableHeaderCell(row, "年間収入");
+    appendTableHeaderCell(row, lifePlanData.settings.baseDate ? "収入" : "年間収入");
   }
 
   if (isTableColumnVisible("regularExpenses")) {
@@ -4389,7 +4410,7 @@ function renderLifePlanTableHeader(table, family) {
   }
 
   if (isTableColumnVisible("annualBalance")) {
-    appendTableHeaderCell(row, "年間収支");
+    appendTableHeaderCell(row, lifePlanData.settings.baseDate ? "収支" : "年間収支");
   }
 
   if (isTableColumnVisible("yearEndAssets")) {
@@ -4480,7 +4501,7 @@ function renderLifePlanTable() {
     }
 
     const partial = lifePlanData.settings.baseDate && result.year === lifePlanData.settings.baseYear;
-    appendTableCell(row, result.year + (partial ? "年 残期" : "年"));
+    appendTableCell(row, result.year + (partial ? "年 残り収支" : "年"));
     if (isTableColumnVisible("familyAges")) {
       family.forEach(function (member) {
         const ageInfo = result.familyAges.find(function (familyAge) {
@@ -4567,6 +4588,7 @@ function renderAssetChart() {
   }
 
   clearElement(chart);
+  showProvisionalNotice(chart, lifePlanResults[0]);
 
   const chartList = document.createElement("div");
   const maxPositiveAssets = lifePlanResults.reduce(function (maxValue, result) {
@@ -4781,6 +4803,7 @@ function preparePlan(input) {
   requireValid(results.length === data.settings.endYear - data.settings.startYear + 1, "計算期間が不正です");
   const values = [calculateTotalAssets(data), calculateNetAssets(data)];
   for (const row of results) {
+    if (row.annualPlan) values.push(...Object.values(row.annualPlan).filter(v => typeof v === "number"));
     for (const value of Object.values(row)) {
       if (typeof value === "number") values.push(value);
     }
